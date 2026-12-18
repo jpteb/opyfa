@@ -757,11 +757,6 @@ body,
   border-color: var(--border);
   color: var(--text-muted);
 }
-.st-psv {
-  background: rgba(148, 163, 184, 0.14);
-  border-color: rgba(148, 163, 184, 0.36);
-  color: #cbd5e1;
-}
 .st-on {
   background: rgba(56, 189, 248, 0.14);
   border-color: rgba(56, 189, 248, 0.35);

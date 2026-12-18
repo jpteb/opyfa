@@ -104,7 +104,7 @@ function stateBadge(
     case 'Online':
       return isActiveModule
         ? { label: 'ON', cls: 'st-on' }
-        : { label: 'PSV', cls: 'st-psv' };
+        : { label: 'PASS', cls: 'st-on' };
     case 'Active':
       return { label: 'ACT', cls: 'st-act' };
     case 'Overheated':
