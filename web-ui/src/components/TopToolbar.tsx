@@ -1,18 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { EveSsoSession } from '../esi/eveSsoPkce';
-import type { SdeManifest } from '../types';
 
 interface TopToolbarProps {
-  manifest: SdeManifest | null;
-  activeBuild: number | null;
-  compareBuild: number | null;
-  sdeBusy: boolean;
-  cachedSdeBuilds: Set<number>;
   calcTimeMs: number | null;
   esiSession: EveSsoSession | null;
   cloudSession: EveSsoSession | null;
-  onSelectSdeBuild: (build: number) => void;
-  onSelectCompareBuild: (build: number | null) => void;
   onOpenOlderSde: () => void;
   onOpenImport: () => void;
   onOpenCompareFits: () => void;
@@ -23,30 +15,10 @@ interface TopToolbarProps {
   onImportXmlFile: (file: File) => void;
 }
 
-const LOAD_OLDER_SDE_VALUE = '__load_older_sde__';
-
-function formatSdeShortLabel(label: string, releaseDate: string, build: number): string {
-  // Date-keyed legacy Fuzzwork dumps (2019–2025) use YYYYMMDD as build key
-  if (build >= 20000000 && releaseDate) {
-    return `${releaseDate} (archive)`;
-  }
-  if (releaseDate && /^Tranquility\b/i.test(label)) {
-    return `${releaseDate} (#${build})`;
-  }
-  return `${label} (#${build})`;
-}
-
 export const TopToolbar: React.FC<TopToolbarProps> = ({
-  manifest,
-  activeBuild,
-  compareBuild,
-  sdeBusy,
-  cachedSdeBuilds,
   calcTimeMs,
   esiSession,
   cloudSession,
-  onSelectSdeBuild,
-  onSelectCompareBuild,
   onOpenOlderSde,
   onOpenImport,
   onOpenCompareFits,
@@ -118,7 +90,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           type="button"
           className="tb-btn"
           onClick={onOpenCompareFits}
-          title="Compare any two saved fits side-by-side"
+          title="Compare any two fits (or the same fit across different SDE versions)"
         >
           Compare Fits
         </button>
@@ -131,7 +103,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             aria-haspopup="menu"
             aria-expanded={showLibraryMenu}
             onClick={() => setShowLibraryMenu((v) => !v)}
-            title="Global library backup, import/export, and sync settings"
+            title="Global library backup, import/export, older SDEs, and sync settings"
           >
             Library ▾
           </button>
@@ -179,6 +151,19 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               </button>
               <div className="toolbar-dropdown-sep" />
               <button
+                id="btn-manage-older-sde"
+                type="button"
+                className="toolbar-dropdown-item"
+                role="menuitem"
+                onClick={() => {
+                  setShowLibraryMenu(false);
+                  onOpenOlderSde();
+                }}
+              >
+                <span>Older SDE Versions…</span>
+                <span className="muted">Fuzzwork archive</span>
+              </button>
+              <button
                 type="button"
                 className="toolbar-dropdown-item"
                 role="menuitem"
@@ -220,67 +205,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         />
       </div>
 
-      {/* Right-aligned global environment (SDE) & account (ESI) */}
+      {/* Right-aligned global account (ESI) & calc latency */}
       <div className="toolbar-right">
-        {manifest && (
-          <div className="toolbar-group sde-controls">
-            <label className="sde-label" htmlFor="sde-version-select">
-              SDE
-            </label>
-            <select
-              id="sde-version-select"
-              className="toolbar-select mono"
-              value={activeBuild ?? ''}
-              disabled={sdeBusy}
-              onChange={(e) => {
-                if (e.target.value === LOAD_OLDER_SDE_VALUE) {
-                  onOpenOlderSde();
-                  return;
-                }
-                onSelectSdeBuild(Number(e.target.value));
-              }}
-              title="Global EVE Static Data Export version (✓ = cached locally in IndexedDB)"
-            >
-              {manifest.builds.map((b) => {
-                const isCached = cachedSdeBuilds.has(b.build);
-                const short = formatSdeShortLabel(b.label, b.release_date, b.build);
-                return (
-                  <option key={b.build} value={b.build}>
-                    {short}
-                    {manifest.builds.length > 1 && isCached ? ' ✓' : ''}
-                  </option>
-                );
-              })}
-              <option value={LOAD_OLDER_SDE_VALUE}>+ Load older SDE…</option>
-            </select>
-
-            {manifest.builds.length > 1 && (
-              <select
-                id="sde-compare-select"
-                className={`toolbar-select mono ${compareBuild ? 'compare-active' : ''}`}
-                value={compareBuild ?? ''}
-                disabled={sdeBusy}
-                onChange={(e) =>
-                  onSelectCompareBuild(e.target.value ? Number(e.target.value) : null)
-                }
-                title="Compare active fit against another SDE build"
-                aria-label="Compare vs SDE"
-              >
-                <option value="">Compare vs: Off</option>
-                {manifest.builds
-                  .filter((b) => b.build !== activeBuild)
-                  .map((b) => (
-                    <option key={b.build} value={b.build}>
-                      vs {formatSdeShortLabel(b.label, b.release_date, b.build)}
-                    </option>
-                  ))}
-              </select>
-            )}
-          </div>
-        )}
-
-        <div className="toolbar-divider" aria-hidden="true" />
-
         <div className="toolbar-group">
           <button
             id="btn-local-esi"

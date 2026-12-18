@@ -10,6 +10,21 @@ import type {
 let wasmReady: Promise<unknown> | null = null;
 const engineCache = new Map<number, WasmDogmaEngine>();
 
+export function formatSdeShortLabel(
+  label: string,
+  releaseDate: string,
+  build: number,
+): string {
+  // Date-keyed legacy Fuzzwork dumps (2019–2025) use YYYYMMDD as build key
+  if (build >= 20000000 && releaseDate) {
+    return `${releaseDate} (archive)`;
+  }
+  if (releaseDate && /^Tranquility\b/i.test(label)) {
+    return `${releaseDate} (#${build})`;
+  }
+  return `${label} (#${build})`;
+}
+
 export async function ensureWasmInitialized(): Promise<void> {
   if (!wasmReady) {
     wasmReady = initWasm();

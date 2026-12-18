@@ -57,7 +57,6 @@ import type {
   ShipStats,
   SkillProfile,
   SlotType,
-  StatsDelta,
   ZipImportResult,
 } from './types';
 import { computeFitContentHash, findDuplicateFit } from './utils/fitHash';
@@ -96,9 +95,7 @@ export function App() {
   const [cachedSdeBuilds, setCachedSdeBuilds] = useState<Set<number>>(() => new Set());
   const [sdeBusy, setSdeBusy] = useState(false);
   const [activeBuild, setActiveBuild] = useState<number | null>(null);
-  const [compareBuild, setCompareBuild] = useState<number | null>(null);
   const [engine, setEngine] = useState<WasmDogmaEngine | null>(null);
-  const [compareEngine, setCompareEngine] = useState<WasmDogmaEngine | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
   const [loadingMsg, setLoadingMsg] = useState<string>('Loading SDE & WASM engine...');
 
@@ -138,9 +135,14 @@ export function App() {
   // Modals
   const [showImportModal, setShowImportModal] = useState(false);
   const [showCompareFitsModal, setShowCompareFitsModal] = useState(false);
+  const [compareForcedLeftBuild, setCompareForcedLeftBuild] = useState<number | null>(null);
+  const [compareForcedRightBuild, setCompareForcedRightBuild] = useState<number | null>(null);
   const [showLocalEsiModal, setShowLocalEsiModal] = useState(false);
   const [showCloudSyncModal, setShowCloudSyncModal] = useState(false);
   const [showOlderSdeModal, setShowOlderSdeModal] = useState(false);
+  const [olderSdeTarget, setOlderSdeTarget] = useState<'fit' | 'compare-left' | 'compare-right'>(
+    'fit',
+  );
   const [olderSdeBusyId, setOlderSdeBusyId] = useState<string | null>(null);
   const [olderSdeProgress, setOlderSdeProgress] = useState<{ stage: string; pct: number } | null>(
     null,
@@ -442,8 +444,80 @@ export function App() {
     };
   }, [manifest, customSdeEntries]);
 
-  // Switch active SDE build
-  const handleSelectSdeBuild = useCallback(
+  const activeFit = useMemo(
+    () => library.fits.find((f) => f.id === activeFitId) ?? null,
+    [library.fits, activeFitId],
+  );
+
+  const openFits = useMemo(() => {
+    const byId = new Map(library.fits.map((f) => [f.id, f]));
+    return openFitIds.map((id) => byId.get(id)).filter((f): f is FitState => f !== undefined);
+  }, [library.fits, openFitIds]);
+
+  const updateActiveFit = useCallback(
+    (updater: (fit: FitState) => FitState) => {
+      if (!activeFitId) return;
+      setLibrary((prev) => ({
+        ...prev,
+        fits: prev.fits.map((f) => (f.id === activeFitId ? updater(f) : f)),
+      }));
+    },
+    [activeFitId],
+  );
+
+  const loadEngineForBuild = useCallback(
+    async (build: number): Promise<WasmDogmaEngine | null> => {
+      if (!effectiveManifest) return null;
+      const entry = effectiveManifest.builds.find((b) => b.build === build);
+      if (!entry) return null;
+      const { engine: loaded } = await loadSdeEngine(entry, defaultStorageProvider);
+      if (entry.source !== 'fuzzwork') {
+        effectCategoriesRef.current = loaded.export_effect_categories_json();
+      }
+      setCachedSdeBuilds((prev) => (prev.has(build) ? prev : new Set(prev).add(build)));
+      return loaded;
+    },
+    [effectiveManifest],
+  );
+
+  // Resolve the active fit's desired SDE build (fit-specific pin, defaulting to latest)
+  const desiredFitBuild = useMemo<number | null>(() => {
+    if (!effectiveManifest) return null;
+    const pinned = activeFit?.sde_build;
+    if (pinned && effectiveManifest.builds.some((b) => b.build === pinned)) {
+      return pinned;
+    }
+    return effectiveManifest.latest_build;
+  }, [effectiveManifest, activeFit?.sde_build]);
+
+  // Automatically sync active WASM engine when switching between fits pinned to different SDEs
+  useEffect(() => {
+    if (!desiredFitBuild || desiredFitBuild === activeBuild || !effectiveManifest) return;
+    let cancelled = false;
+    setSdeBusy(true);
+    loadEngineForBuild(desiredFitBuild)
+      .then((nextEngine) => {
+        if (cancelled || !nextEngine) return;
+        setActiveBuild(desiredFitBuild);
+        setEngine(nextEngine);
+        setShips(nextEngine.list_ships() as ItemSummary[]);
+        setMarketTree(nextEngine.get_market_tree() as MarketGroupNode[]);
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          showToast(`SDE switch failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSdeBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desiredFitBuild, activeBuild, effectiveManifest, loadEngineForBuild, showToast]);
+
+  // Set SDE build specifically on the currently active fit
+  const handleSelectFitSdeBuild = useCallback(
     async (build: number) => {
       if (!effectiveManifest) return;
       const entry = effectiveManifest.builds.find((b) => b.build === build);
@@ -458,16 +532,14 @@ export function App() {
           effectCategoriesRef.current = nextEngine.export_effect_categories_json();
         }
         setCachedSdeBuilds((prev) => new Set(prev).add(build));
+        const nextPin = build === effectiveManifest.latest_build ? null : build;
+        updateActiveFit((fit) => ({ ...fit, sde_build: nextPin }));
         setActiveBuild(build);
         setEngine(nextEngine);
         setShips(nextEngine.list_ships() as ItemSummary[]);
         setMarketTree(nextEngine.get_market_tree() as MarketGroupNode[]);
-        if (compareBuild === build) {
-          setCompareBuild(null);
-          setCompareEngine(null);
-        }
         showToast(
-          `Switched to SDE ${entry.label} (${fromCache ? 'IndexedDB cache' : 'downloaded'})`,
+          `Fit "${activeFit?.name ?? 'Active fit'}" now uses SDE ${entry.release_date || entry.label} (${fromCache ? 'IndexedDB cache' : 'downloaded'})`,
         );
       } catch (e) {
         showToast(`SDE switch failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -475,33 +547,7 @@ export function App() {
         setSdeBusy(false);
       }
     },
-    [effectiveManifest, compareBuild, showToast],
-  );
-
-  // Switch comparison SDE build
-  const handleSelectCompareBuild = useCallback(
-    async (build: number | null) => {
-      if (!build || !effectiveManifest) {
-        setCompareBuild(null);
-        setCompareEngine(null);
-        return;
-      }
-      const entry = effectiveManifest.builds.find((b) => b.build === build);
-      if (!entry) return;
-      setSdeBusy(true);
-      try {
-        const { engine: cmp } = await loadSdeEngine(entry, defaultStorageProvider);
-        setCachedSdeBuilds((prev) => new Set(prev).add(build));
-        setCompareBuild(build);
-        setCompareEngine(cmp);
-        showToast(`Comparing against SDE ${entry.label}`);
-      } catch (e) {
-        showToast(`Compare SDE failed: ${e instanceof Error ? e.message : String(e)}`);
-      } finally {
-        setSdeBusy(false);
-      }
-    },
-    [effectiveManifest, showToast],
+    [effectiveManifest, activeFit?.name, updateActiveFit, showToast],
   );
 
   // Manually download & preprocess an older Fuzzwork SDE locally in WebAssembly
@@ -539,18 +585,23 @@ export function App() {
           ...prev.filter((c) => c.build !== manifestEntry.build),
         ]);
         setCachedSdeBuilds((prev) => new Set(prev).add(manifestEntry.build));
-        setActiveBuild(manifestEntry.build);
-        setEngine(compiledEngine);
-        setShips(compiledEngine.list_ships() as ItemSummary[]);
-        setMarketTree(compiledEngine.get_market_tree() as MarketGroupNode[]);
-        if (compareBuild === manifestEntry.build) {
-          setCompareBuild(null);
-          setCompareEngine(null);
+
+        if (olderSdeTarget === 'compare-left') {
+          setCompareForcedLeftBuild(manifestEntry.build);
+        } else if (olderSdeTarget === 'compare-right') {
+          setCompareForcedRightBuild(manifestEntry.build);
+        } else {
+          updateActiveFit((fit) => ({ ...fit, sde_build: manifestEntry.build }));
+          setActiveBuild(manifestEntry.build);
+          setEngine(compiledEngine);
+          setShips(compiledEngine.list_ships() as ItemSummary[]);
+          setMarketTree(compiledEngine.get_market_tree() as MarketGroupNode[]);
         }
+
         setShowOlderSdeModal(false);
         setOlderSdeProgress(null);
         showToast(
-          `Compiled & switched to SDE ${manifestEntry.release_date} (${Math.round(manifestEntry.size_bytes / 1024)} KB cached)`,
+          `Compiled SDE ${manifestEntry.release_date} (${Math.round(manifestEntry.size_bytes / 1024)} KB cached)`,
         );
       } catch (e) {
         setOlderSdeError(e instanceof Error ? e.message : String(e));
@@ -560,7 +611,7 @@ export function App() {
         setSdeBusy(false);
       }
     },
-    [manifest, compareBuild, showToast],
+    [manifest, olderSdeTarget, updateActiveFit, showToast],
   );
 
   const handleRemoveCustomSde = useCallback(
@@ -573,74 +624,42 @@ export function App() {
         next.delete(build);
         return next;
       });
-      if (compareBuild === build) {
-        setCompareBuild(null);
-        setCompareEngine(null);
-      }
-      if (activeBuild === build && manifest && manifest.builds.length > 0) {
-        handleSelectSdeBuild(manifest.latest_build);
-      }
-      showToast('Removed cached older SDE from IndexedDB');
-    },
-    [activeBuild, compareBuild, manifest, handleSelectSdeBuild, showToast],
-  );
-
-  const activeFit = useMemo(
-    () => library.fits.find((f) => f.id === activeFitId) ?? null,
-    [library.fits, activeFitId],
-  );
-
-  const openFits = useMemo(() => {
-    const byId = new Map(library.fits.map((f) => [f.id, f]));
-    return openFitIds.map((id) => byId.get(id)).filter((f): f is FitState => f !== undefined);
-  }, [library.fits, openFitIds]);
-
-  const updateActiveFit = useCallback(
-    (updater: (fit: FitState) => FitState) => {
-      if (!activeFitId) return;
+      // Unpin any fits that referenced this removed custom SDE so they fall back to latest
       setLibrary((prev) => ({
         ...prev,
-        fits: prev.fits.map((f) => (f.id === activeFitId ? updater(f) : f)),
+        fits: prev.fits.map((f) => (f.sde_build === build ? { ...f, sde_build: null } : f)),
       }));
+      showToast('Removed cached older SDE from IndexedDB');
     },
-    [activeFitId],
+    [showToast],
   );
 
-  const calculateAnyFit = useCallback(
-    (fit: FitState): ShipStats | null => {
-      if (!engine) return null;
+  const calculateFitWithEngine = useCallback(
+    (eng: WasmDogmaEngine, fit: FitState): ShipStats | null => {
       try {
-        return engine.calculate_fit_with_context(fit, library.fits) as ShipStats;
+        return eng.calculate_fit_with_context(fit, library.fits) as ShipStats;
       } catch {
         return null;
       }
     },
-    [engine, library.fits],
+    [library.fits],
   );
 
-  // Real-time WASM calculation (resolving saved Projected & Command fits) + optional cross-version diff
-  const { stats, delta, calcTimeMs } = useMemo<{
+  // Real-time WASM calculation (resolving saved Projected & Command fits)
+  const { stats, calcTimeMs } = useMemo<{
     stats: ShipStats | null;
-    delta: StatsDelta | null;
     calcTimeMs: number | null;
   }>(() => {
-    if (!engine || !activeFit) return { stats: null, delta: null, calcTimeMs: null };
+    if (!engine || !activeFit) return { stats: null, calcTimeMs: null };
     const t0 = performance.now();
     try {
       const computed = engine.calculate_fit_with_context(activeFit, library.fits) as ShipStats;
-      const cmpDelta = compareEngine
-        ? (engine.compare_fit_vs_with_context(
-            compareEngine,
-            activeFit,
-            library.fits,
-          ) as StatsDelta)
-        : null;
-      return { stats: computed, delta: cmpDelta, calcTimeMs: performance.now() - t0 };
+      return { stats: computed, calcTimeMs: performance.now() - t0 };
     } catch (e) {
       console.error('Calculation error:', e);
-      return { stats: null, delta: null, calcTimeMs: null };
+      return { stats: null, calcTimeMs: null };
     }
-  }, [engine, compareEngine, activeFit, library.fits]);
+  }, [engine, activeFit, library.fits]);
 
   // Market item search via WASM
   const marketItems = useMemo<ItemSummary[]>(() => {
@@ -1960,22 +1979,20 @@ export function App() {
       }}
     >
       <TopToolbar
-        manifest={effectiveManifest}
-        activeBuild={activeBuild}
-        compareBuild={compareBuild}
-        sdeBusy={sdeBusy}
-        cachedSdeBuilds={cachedSdeBuilds}
         calcTimeMs={calcTimeMs}
         esiSession={esiSession}
         cloudSession={cloudSession}
-        onSelectSdeBuild={handleSelectSdeBuild}
-        onSelectCompareBuild={handleSelectCompareBuild}
         onOpenOlderSde={() => {
+          setOlderSdeTarget('fit');
           setOlderSdeError(null);
           setShowOlderSdeModal(true);
         }}
         onOpenImport={() => setShowImportModal(true)}
-        onOpenCompareFits={() => setShowCompareFitsModal(true)}
+        onOpenCompareFits={() => {
+          setCompareForcedLeftBuild(null);
+          setCompareForcedRightBuild(null);
+          setShowCompareFitsModal(true);
+        }}
         onOpenLocalEsi={() => setShowLocalEsiModal(true)}
         onOpenCloudSync={() => setShowCloudSyncModal(true)}
         onExportZip={handleExportZip}
@@ -2098,9 +2115,19 @@ export function App() {
             stats={stats}
             openFits={openFits}
             activeFitId={activeFitId}
+            manifest={effectiveManifest}
+            activeBuild={activeBuild}
+            sdeBusy={sdeBusy}
+            cachedSdeBuilds={cachedSdeBuilds}
             savedSkillProfiles={savedSkillProfiles}
             onRenameFit={(name) => updateActiveFit((f) => ({ ...f, name }))}
             onChangeSkillProfile={(profile) => updateActiveFit((f) => ({ ...f, skills: profile }))}
+            onSelectFitSdeBuild={handleSelectFitSdeBuild}
+            onOpenOlderSde={() => {
+              setOlderSdeTarget('fit');
+              setOlderSdeError(null);
+              setShowOlderSdeModal(true);
+            }}
             onCopyEft={handleCopyEft}
             onOpenShare={handleOpenShare}
             onSelectFitTab={openFitInTab}
@@ -2455,7 +2482,7 @@ export function App() {
           <RightPane
             fit={activeFit}
             stats={stats}
-            delta={delta}
+            delta={null}
             damageProfile={
               activeFit?.damage_profile ?? { em: 0.25, thermal: 0.25, kinetic: 0.25, explosive: 0.25 }
             }
@@ -2504,8 +2531,19 @@ export function App() {
         <CompareFitsModal
           fits={library.fits}
           initialLeftId={activeFitId}
-          calculateFit={calculateAnyFit}
+          manifest={effectiveManifest}
+          activeBuild={activeBuild}
+          cachedSdeBuilds={cachedSdeBuilds}
+          forcedLeftBuild={compareForcedLeftBuild}
+          forcedRightBuild={compareForcedRightBuild}
+          loadEngineForBuild={loadEngineForBuild}
+          calculateFitWithEngine={calculateFitWithEngine}
           getShipName={getShipName}
+          onOpenOlderSdeForSide={(side) => {
+            setOlderSdeTarget(side === 'left' ? 'compare-left' : 'compare-right');
+            setOlderSdeError(null);
+            setShowOlderSdeModal(true);
+          }}
           onClose={() => setShowCompareFitsModal(false)}
         />
       )}
@@ -2529,13 +2567,11 @@ export function App() {
           prebuiltBuilds={manifest?.builds ?? []}
           customBuilds={customSdeEntries}
           activeBuild={activeBuild}
-          compareBuild={compareBuild}
           busyEntryId={olderSdeBusyId}
           progress={olderSdeProgress}
           error={olderSdeError}
           onInstallEntry={handleInstallOlderSde}
-          onSelectBuild={handleSelectSdeBuild}
-          onCompareBuild={(b) => handleSelectCompareBuild(b)}
+          onSelectBuild={handleSelectFitSdeBuild}
           onRemoveCustomBuild={handleRemoveCustomSde}
           onClose={() => setShowOlderSdeModal(false)}
         />

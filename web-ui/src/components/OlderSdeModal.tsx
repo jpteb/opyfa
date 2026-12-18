@@ -10,13 +10,11 @@ interface OlderSdeModalProps {
   prebuiltBuilds: SdeManifestEntry[];
   customBuilds: SdeManifestEntry[];
   activeBuild: number | null;
-  compareBuild: number | null;
   busyEntryId: string | null;
   progress: { stage: string; pct: number } | null;
   error: string | null;
   onInstallEntry: (entry: HistoricalSdeCatalogEntry) => void;
   onSelectBuild: (build: number) => void;
-  onCompareBuild: (build: number) => void;
   onRemoveCustomBuild: (build: number) => void;
   onClose: () => void;
 }
@@ -33,13 +31,11 @@ export const OlderSdeModal: React.FC<OlderSdeModalProps> = ({
   prebuiltBuilds,
   customBuilds,
   activeBuild,
-  compareBuild,
   busyEntryId,
   progress,
   error,
   onInstallEntry,
   onSelectBuild,
-  onCompareBuild,
   onRemoveCustomBuild,
   onClose,
 }) => {
@@ -123,7 +119,6 @@ export const OlderSdeModal: React.FC<OlderSdeModalProps> = ({
             <div className="sde-list">
               {customBuilds.map((b) => {
                 const isActive = activeBuild === b.build;
-                const isCmp = compareBuild === b.build;
                 const kb = Math.max(1, Math.round(b.size_bytes / 1024));
                 return (
                   <div key={b.build} className="sde-list-row">
@@ -144,18 +139,7 @@ export const OlderSdeModal: React.FC<OlderSdeModalProps> = ({
                           onClose();
                         }}
                       >
-                        {isActive ? 'Active' : 'Use'}
-                      </button>
-                      <button
-                        type="button"
-                        className={`tb-btn ${isCmp ? 'tb-btn-accent' : ''}`}
-                        disabled={isBusy || isActive}
-                        onClick={() => {
-                          onCompareBuild(b.build);
-                          onClose();
-                        }}
-                      >
-                        {isCmp ? 'Comparing' : 'Compare'}
+                        {isActive ? 'Active on Fit' : 'Use on Fit'}
                       </button>
                       <button
                         type="button"

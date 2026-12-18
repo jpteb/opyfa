@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { formatSdeShortLabel } from '../engine/wasmClient';
 import { formatCompactNum, formatHeatTime, formatIsk, formatRange } from '../esi/marketPrices';
 import { AdditionsPane, type AdditionsPaneProps } from './AdditionsPane';
 import type {
@@ -8,6 +9,7 @@ import type {
   GroupedCharges,
   ItemSummary,
   ModuleState,
+  SdeManifest,
   ShipStats,
   SkillProfile,
   SlotType,
@@ -32,9 +34,15 @@ interface CenterPaneProps {
   stats: ShipStats | null;
   openFits: FitState[];
   activeFitId: string | null;
+  manifest: SdeManifest | null;
+  activeBuild: number | null;
+  sdeBusy: boolean;
+  cachedSdeBuilds: Set<number>;
   savedSkillProfiles: SkillProfile[];
   onRenameFit: (name: string) => void;
   onChangeSkillProfile: (profile: SkillProfile) => void;
+  onSelectFitSdeBuild: (build: number) => void;
+  onOpenOlderSde: () => void;
   onCopyEft: () => void;
   onOpenShare: () => void;
   onSelectFitTab: (fitId: string) => void;
@@ -68,6 +76,8 @@ interface CenterPaneProps {
   getPrice: (typeId: number) => number | undefined;
   additions: CenterAdditionsHandlers;
 }
+
+const LOAD_OLDER_SDE_VALUE = '__load_older_sde__';
 
 const BUILTIN_SKILL_PROFILES: SkillProfile[] = [
   { name: 'All V', default_level: 5 },
@@ -160,9 +170,15 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
   stats,
   openFits,
   activeFitId,
+  manifest,
+  activeBuild,
+  sdeBusy,
+  cachedSdeBuilds,
   savedSkillProfiles,
   onRenameFit,
   onChangeSkillProfile,
+  onSelectFitSdeBuild,
+  onOpenOlderSde,
   onCopyEft,
   onOpenShare,
   onSelectFitTab,
@@ -292,6 +308,19 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
             >
               <span className="fit-tab-hull">{hull}:</span>
               <span className="fit-tab-name">{tabFit.name}</span>
+              {tabFit.sde_build &&
+                manifest &&
+                tabFit.sde_build !== manifest.latest_build && (() => {
+                  const pinned = manifest.builds.find((b) => b.build === tabFit.sde_build);
+                  return pinned ? (
+                    <span
+                      className="fit-tab-sde mono"
+                      title={`Pinned to SDE ${pinned.label}`}
+                    >
+                      {pinned.release_date || `#${pinned.build}`}
+                    </span>
+                  ) : null;
+                })()}
               <button
                 type="button"
                 className="fit-tab-close"
@@ -1269,6 +1298,41 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
               </option>
             ))}
           </select>
+
+          {manifest && (
+            <>
+              <label className="fit-context-label" htmlFor="sde-version-select">
+                SDE
+              </label>
+              <select
+                id="sde-version-select"
+                className="toolbar-select mono"
+                value={activeBuild ?? ''}
+                disabled={sdeBusy}
+                onChange={(e) => {
+                  if (e.target.value === LOAD_OLDER_SDE_VALUE) {
+                    onOpenOlderSde();
+                    return;
+                  }
+                  onSelectFitSdeBuild(Number(e.target.value));
+                }}
+                title="SDE version used for this fit (✓ = cached locally in IndexedDB)"
+                aria-label="Fit SDE Version"
+              >
+                {manifest.builds.map((b) => {
+                  const isCached = cachedSdeBuilds.has(b.build);
+                  const short = formatSdeShortLabel(b.label, b.release_date, b.build);
+                  return (
+                    <option key={b.build} value={b.build}>
+                      {short}
+                      {manifest.builds.length > 1 && isCached ? ' ✓' : ''}
+                    </option>
+                  );
+                })}
+                <option value={LOAD_OLDER_SDE_VALUE}>+ Load older SDE…</option>
+              </select>
+            </>
+          )}
         </div>
 
         <div className="fit-context-actions">

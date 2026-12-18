@@ -99,6 +99,7 @@ export interface FitState {
   notes?: string;
   skills: SkillProfile;
   damage_profile: DamageProfile;
+  sde_build?: number | null;
 }
 
 export interface FitLibrary {

@@ -271,6 +271,8 @@ pub struct FitState {
     pub skills: SkillProfile,
     #[serde(default)]
     pub damage_profile: DamageProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sde_build: Option<u32>,
 }
 
 impl FitState {
@@ -294,6 +296,7 @@ impl FitState {
             notes: String::new(),
             skills: SkillProfile::all_v(),
             damage_profile: DamageProfile::uniform(),
+            sde_build: None,
         }
     }
 }

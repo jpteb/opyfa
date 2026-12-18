@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { formatSdeShortLabel, type WasmDogmaEngine } from '../engine/wasmClient';
 import {
   beginEvePkceLogin,
   CLOUD_SYNC_SCOPES,
@@ -6,19 +7,28 @@ import {
   type EveSsoSession,
 } from '../esi/eveSsoPkce';
 import type { CloudSyncConfig } from '../storage/StorageProvider';
-import type { FitState, ShipStats } from '../types';
+import type { FitState, SdeManifest, ShipStats } from '../types';
 
 /* -------------------------------------------------------------------------- */
-/*  General Side-by-Side Fit Comparison Modal (Phase 4)                       */
+/*  General Side-by-Side Fit & Cross-SDE Comparison Modal (Phase 4)           */
 /* -------------------------------------------------------------------------- */
 
 interface CompareFitsModalProps {
   fits: FitState[];
   initialLeftId: string | null;
-  calculateFit: (fit: FitState) => ShipStats | null;
+  manifest: SdeManifest | null;
+  activeBuild: number | null;
+  cachedSdeBuilds: Set<number>;
+  forcedLeftBuild?: number | null;
+  forcedRightBuild?: number | null;
+  loadEngineForBuild: (build: number) => Promise<WasmDogmaEngine | null>;
+  calculateFitWithEngine: (eng: WasmDogmaEngine, fit: FitState) => ShipStats | null;
   getShipName: (typeId: number) => string;
+  onOpenOlderSdeForSide: (side: 'left' | 'right') => void;
   onClose: () => void;
 }
+
+const LOAD_OLDER_SDE_VALUE = '__load_older_sde__';
 
 interface CompareRow {
   label: string;
@@ -31,28 +41,130 @@ interface CompareRow {
 export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
   fits,
   initialLeftId,
-  calculateFit,
+  manifest,
+  activeBuild,
+  cachedSdeBuilds,
+  forcedLeftBuild,
+  forcedRightBuild,
+  loadEngineForBuild,
+  calculateFitWithEngine,
   getShipName,
+  onOpenOlderSdeForSide,
   onClose,
 }) => {
-  const [leftId, setLeftId] = useState<string>(initialLeftId ?? fits[0]?.id ?? '');
-  const [rightId, setRightId] = useState<string>(
-    fits.find((f) => f.id !== (initialLeftId ?? fits[0]?.id))?.id ?? fits[0]?.id ?? '',
+  const defaultBuild = activeBuild ?? manifest?.latest_build ?? manifest?.builds[0]?.build ?? 0;
+
+  const resolveFitDefaultBuild = (fit: FitState | undefined): number => {
+    if (fit?.sde_build && manifest?.builds.some((b) => b.build === fit.sde_build)) {
+      return fit.sde_build;
+    }
+    return defaultBuild;
+  };
+
+  const initialLeftFit = fits.find((f) => f.id === (initialLeftId ?? fits[0]?.id)) ?? fits[0];
+  const initialRightFit = fits.find((f) => f.id !== initialLeftFit?.id) ?? initialLeftFit;
+
+  const [leftId, setLeftId] = useState<string>(initialLeftFit?.id ?? '');
+  const [rightId, setRightId] = useState<string>(initialRightFit?.id ?? '');
+  const [leftBuild, setLeftBuild] = useState<number>(() => resolveFitDefaultBuild(initialLeftFit));
+  const [rightBuild, setRightBuild] = useState<number>(() =>
+    resolveFitDefaultBuild(initialRightFit),
   );
+
+  // Sync if user installed an older SDE via "+ Load older SDE…" from inside this modal
+  useEffect(() => {
+    if (forcedLeftBuild) setLeftBuild(forcedLeftBuild);
+  }, [forcedLeftBuild]);
+  useEffect(() => {
+    if (forcedRightBuild) setRightBuild(forcedRightBuild);
+  }, [forcedRightBuild]);
+
+  const [engineA, setEngineA] = useState<WasmDogmaEngine | null>(null);
+  const [engineB, setEngineB] = useState<WasmDogmaEngine | null>(null);
+  const [loadingA, setLoadingA] = useState(false);
+  const [loadingB, setLoadingB] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!leftBuild) return;
+    let cancelled = false;
+    setLoadingA(true);
+    setLoadError(null);
+    loadEngineForBuild(leftBuild)
+      .then((eng) => {
+        if (!cancelled) setEngineA(eng);
+      })
+      .catch((e) => {
+        if (!cancelled) setLoadError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingA(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [leftBuild, loadEngineForBuild]);
+
+  useEffect(() => {
+    if (!rightBuild) return;
+    let cancelled = false;
+    setLoadingB(true);
+    setLoadError(null);
+    loadEngineForBuild(rightBuild)
+      .then((eng) => {
+        if (!cancelled) setEngineB(eng);
+      })
+      .catch((e) => {
+        if (!cancelled) setLoadError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingB(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rightBuild, loadEngineForBuild]);
 
   const fitA = useMemo(() => fits.find((f) => f.id === leftId) ?? null, [fits, leftId]);
   const fitB = useMemo(() => fits.find((f) => f.id === rightId) ?? null, [fits, rightId]);
 
-  const statsA = useMemo(() => (fitA ? calculateFit(fitA) : null), [fitA, calculateFit]);
-  const statsB = useMemo(() => (fitB ? calculateFit(fitB) : null), [fitB, calculateFit]);
+  const statsA = useMemo(
+    () => (fitA && engineA ? calculateFitWithEngine(engineA, fitA) : null),
+    [fitA, engineA, calculateFitWithEngine],
+  );
+  const statsB = useMemo(
+    () => (fitB && engineB ? calculateFitWithEngine(engineB, fitB) : null),
+    [fitB, engineB, calculateFitWithEngine],
+  );
+
+  const labelForBuild = (build: number): string => {
+    const entry = manifest?.builds.find((b) => b.build === build);
+    return entry ? entry.release_date || entry.label : `#${build}`;
+  };
+
+  const handleSameFitDiffSde = () => {
+    if (!fitA) return;
+    setRightId(fitA.id);
+    if (manifest && manifest.builds.length > 1) {
+      const alt = manifest.builds.find((b) => b.build !== leftBuild);
+      if (alt) setRightBuild(alt.build);
+    }
+  };
 
   const rows: CompareRow[] = useMemo(() => {
     if (!statsA || !statsB) return [];
     const n1 = (v: number) => v.toFixed(1);
     const n0 = (v: number) => Math.round(v).toLocaleString();
-    return [
+    const list: CompareRow[] = [
       { label: 'Total DPS', a: statsA.offense.total_dps, b: statsB.offense.total_dps, fmt: n1 },
       { label: 'Volley / Alpha', a: statsA.offense.total_volley, b: statsB.offense.total_volley, fmt: n0 },
+    ];
+    const mineA = statsA.mining?.total_yield_m3s ?? 0;
+    const mineB = statsB.mining?.total_yield_m3s ?? 0;
+    if (mineA > 0 || mineB > 0) {
+      list.push({ label: 'Mining Yield (m³/s)', a: mineA, b: mineB, fmt: n1 });
+    }
+    list.push(
       { label: 'Total EHP', a: statsA.defense.total_ehp, b: statsB.defense.total_ehp, fmt: n0 },
       { label: 'Shield EHP', a: statsA.defense.shield.ehp, b: statsB.defense.shield.ehp, fmt: n0 },
       { label: 'Armor EHP', a: statsA.defense.armor.ehp, b: statsB.defense.armor.ehp, fmt: n0 },
@@ -66,9 +178,14 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
       { label: 'Lock Range (km)', a: statsA.targeting.max_target_range_m / 1000, b: statsB.targeting.max_target_range_m / 1000, fmt: n1 },
       { label: 'Scan Resolution (mm)', a: statsA.targeting.scan_resolution_mm, b: statsB.targeting.scan_resolution_mm, fmt: n0 },
       { label: 'CPU Used (tf)', a: statsA.fitting.cpu_used, b: statsB.fitting.cpu_used, fmt: n1, invertGood: true },
+      { label: 'CPU Output (tf)', a: statsA.fitting.cpu_output, b: statsB.fitting.cpu_output, fmt: n1 },
       { label: 'Powergrid Used (MW)', a: statsA.fitting.power_used, b: statsB.fitting.power_used, fmt: n1, invertGood: true },
-    ];
+      { label: 'Powergrid Output (MW)', a: statsA.fitting.power_output, b: statsB.fitting.power_output, fmt: n1 },
+    );
+    return list;
   }, [statsA, statsB]);
+
+  const isLoading = loadingA || loadingB;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -79,53 +196,147 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
         aria-label="Compare Fits Side-by-Side"
       >
         <div className="modal-header">
-          <h3>Side-by-Side Fit Comparison</h3>
-          <button type="button" className="icon-btn" onClick={onClose}>
-            ×
-          </button>
+          <h3>Compare Fits &amp; SDE Versions</h3>
+          <div className="compare-header-actions">
+            {manifest && manifest.builds.length > 1 && fitA && (
+              <button
+                id="btn-compare-same-fit-sde"
+                type="button"
+                className="tb-btn"
+                onClick={handleSameFitDiffSde}
+                title="Set both sides to the Left Fit with different SDE versions"
+              >
+                Same Fit, Diff SDE
+              </button>
+            )}
+            <button type="button" className="icon-btn" onClick={onClose}>
+              ×
+            </button>
+          </div>
         </div>
 
         <div className="compare-pickers">
-          <label className="compare-picker">
-            <span className="muted">Baseline (Fit A)</span>
-            <select
-              id="compare-fit-a"
-              className="toolbar-select"
-              value={leftId}
-              onChange={(e) => setLeftId(e.target.value)}
-            >
-              {fits.map((f) => (
-                <option key={f.id} value={f.id}>
-                  [{getShipName(f.ship_type_id)}] {f.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="compare-picker">
-            <span className="muted">Candidate (Fit B)</span>
-            <select
-              id="compare-fit-b"
-              className="toolbar-select"
-              value={rightId}
-              onChange={(e) => setRightId(e.target.value)}
-            >
-              {fits.map((f) => (
-                <option key={f.id} value={f.id}>
-                  [{getShipName(f.ship_type_id)}] {f.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="compare-side-card">
+            <label className="compare-picker">
+              <span className="muted">Left Fit (Baseline A)</span>
+              <select
+                id="compare-fit-a"
+                className="toolbar-select"
+                value={leftId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setLeftId(nextId);
+                  const nextFit = fits.find((f) => f.id === nextId);
+                  if (nextFit?.sde_build && manifest?.builds.some((b) => b.build === nextFit.sde_build)) {
+                    setLeftBuild(nextFit.sde_build);
+                  }
+                }}
+              >
+                {fits.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    [{getShipName(f.ship_type_id)}] {f.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {manifest && (
+              <label className="compare-picker">
+                <span className="muted">Left SDE</span>
+                <select
+                  id="compare-sde-a"
+                  className="toolbar-select mono"
+                  value={leftBuild}
+                  onChange={(e) => {
+                    if (e.target.value === LOAD_OLDER_SDE_VALUE) {
+                      onOpenOlderSdeForSide('left');
+                      return;
+                    }
+                    setLeftBuild(Number(e.target.value));
+                  }}
+                >
+                  {manifest.builds.map((b) => (
+                    <option key={b.build} value={b.build}>
+                      {formatSdeShortLabel(b.label, b.release_date, b.build)}
+                      {cachedSdeBuilds.has(b.build) ? ' ✓' : ''}
+                    </option>
+                  ))}
+                  <option value={LOAD_OLDER_SDE_VALUE}>+ Load older SDE…</option>
+                </select>
+              </label>
+            )}
+          </div>
+
+          <div className="compare-side-card">
+            <label className="compare-picker">
+              <span className="muted">Right Fit (Candidate B)</span>
+              <select
+                id="compare-fit-b"
+                className="toolbar-select"
+                value={rightId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setRightId(nextId);
+                  const nextFit = fits.find((f) => f.id === nextId);
+                  if (
+                    nextId !== leftId &&
+                    nextFit?.sde_build &&
+                    manifest?.builds.some((b) => b.build === nextFit.sde_build)
+                  ) {
+                    setRightBuild(nextFit.sde_build);
+                  }
+                }}
+              >
+                {fits.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    [{getShipName(f.ship_type_id)}] {f.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {manifest && (
+              <label className="compare-picker">
+                <span className="muted">Right SDE</span>
+                <select
+                  id="compare-sde-b"
+                  className="toolbar-select mono"
+                  value={rightBuild}
+                  onChange={(e) => {
+                    if (e.target.value === LOAD_OLDER_SDE_VALUE) {
+                      onOpenOlderSdeForSide('right');
+                      return;
+                    }
+                    setRightBuild(Number(e.target.value));
+                  }}
+                >
+                  {manifest.builds.map((b) => (
+                    <option key={b.build} value={b.build}>
+                      {formatSdeShortLabel(b.label, b.release_date, b.build)}
+                      {cachedSdeBuilds.has(b.build) ? ' ✓' : ''}
+                    </option>
+                  ))}
+                  <option value={LOAD_OLDER_SDE_VALUE}>+ Load older SDE…</option>
+                </select>
+              </label>
+            )}
+          </div>
         </div>
 
-        {statsA && statsB ? (
+        {loadError && <div className="modal-error">{loadError}</div>}
+
+        {isLoading ? (
+          <div className="empty-hint">Loading SDE engine for comparison…</div>
+        ) : statsA && statsB ? (
           <div className="compare-table-wrap">
             <table className="compare-table mono">
               <thead>
                 <tr>
                   <th>Metric</th>
-                  <th>Fit A</th>
-                  <th>Fit B</th>
+                  <th>
+                    A · {labelForBuild(leftBuild)}
+                  </th>
+                  <th>
+                    B · {labelForBuild(rightBuild)}
+                  </th>
                   <th>Delta (B − A)</th>
                 </tr>
               </thead>
@@ -152,7 +363,7 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
             </table>
           </div>
         ) : (
-          <div className="empty-hint">Select two fits to compare.</div>
+          <div className="empty-hint">Select fits and SDE versions to compare.</div>
         )}
 
         <div className="modal-actions">
