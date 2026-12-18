@@ -139,6 +139,8 @@ fn verify_stacking_penalty_monotonicity_and_exact_curve() {
         charge_type_id: Some(21898),
         mutaplasmid_overrides: BTreeMap::new(),
         spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
     });
     let base_dps = engine.calculate(&fit).offense.total_dps;
 
@@ -150,6 +152,8 @@ fn verify_stacking_penalty_monotonicity_and_exact_curve() {
         charge_type_id: None,
         mutaplasmid_overrides: BTreeMap::new(),
         spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
     });
     let one_gyro = engine.calculate(&fit).offense.total_dps;
     let ratio1 = one_gyro / base_dps;
@@ -164,6 +168,8 @@ fn verify_stacking_penalty_monotonicity_and_exact_curve() {
         charge_type_id: None,
         mutaplasmid_overrides: BTreeMap::new(),
         spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
     });
     let two_gyro = engine.calculate(&fit).offense.total_dps;
     let s1 = (-(1.0_f64 / 2.67).powi(2)).exp();
@@ -182,8 +188,39 @@ fn verify_reactive_armor_hardener_converges_to_damage_profile() {
         charge_type_id: None,
         mutaplasmid_overrides: BTreeMap::new(),
         spool_factor: None,
+        rah_resists: Some([0.0, 0.30, 0.30, 0.0]),
+        rah_auto_adapt: false,
     });
 
+    // Manual RAH profile MUST remain independent of Defense damage_profile changes
+    fit.damage_profile = DamageProfile {
+        em: 1.0,
+        thermal: 0.0,
+        kinetic: 0.0,
+        explosive: 0.0,
+    };
+    let manual_em = engine.calculate(&fit);
+    fit.damage_profile = DamageProfile {
+        em: 0.0,
+        thermal: 0.0,
+        kinetic: 0.0,
+        explosive: 1.0,
+    };
+    let manual_exp = engine.calculate(&fit);
+    assert!(
+        (manual_em.defense.armor.resists.thermal - manual_exp.defense.armor.resists.thermal).abs()
+            < 1e-9,
+        "Manual RAH armor resists must not change when Defense damage_profile changes"
+    );
+    assert!(
+        (manual_em.defense.armor.resists.explosive - manual_exp.defense.armor.resists.explosive)
+            .abs()
+            < 1e-9,
+        "Manual RAH armor resists must not change when Defense damage_profile changes"
+    );
+
+    // Explicit opt-in auto-adapt still converges to the damage profile
+    fit.modules[0].rah_auto_adapt = true;
     fit.damage_profile = DamageProfile {
         em: 0.0,
         thermal: 0.0,
@@ -224,6 +261,8 @@ fn verify_triglavian_spool_up_and_cross_version_delta() {
         charge_type_id: Some(47911),
         mutaplasmid_overrides: BTreeMap::new(),
         spool_factor: Some(0.0),
+        rah_resists: None,
+        rah_auto_adapt: false,
     });
     let cold_dps = revenant.calculate(&vedmak).offense.total_dps;
 

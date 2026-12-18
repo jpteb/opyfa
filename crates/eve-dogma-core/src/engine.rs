@@ -1328,69 +1328,94 @@ impl DogmaEngine {
         nodes: &mut HashMap<NodeId, ItemNode>,
         fit: &FitState,
     ) -> Option<[f64; 4]> {
-        let mut rah_shift = None;
-        for node in nodes.values() {
-            if matches!(node.id, NodeId::Module(_))
-                && node.state.is_active_or_higher()
-                && (node.group_id == groups::REACTIVE_ARMOR_HARDENER
-                    || self.sde.has_effect(node.type_id, effects::ADAPTIVE_ARMOR_HARDENER))
+        let mut rah_info: Option<(usize, f64)> = None;
+        for (idx, m) in fit.modules.iter().enumerate() {
+            if !m.state.is_active_or_higher() {
+                continue;
+            }
+            let Some(node) = nodes.get(&NodeId::Module(idx)) else {
+                continue;
+            };
+            if node.group_id == groups::REACTIVE_ARMOR_HARDENER
+                || self.sde.has_effect(node.type_id, effects::ADAPTIVE_ARMOR_HARDENER)
             {
                 let shift = node.attr(&self.sde, attrs::RESISTANCE_SHIFT_AMOUNT);
-                rah_shift = Some(if shift > 0.0 { shift / 100.0 } else { 0.06 });
+                let step = if shift > 0.0 { shift / 100.0 } else { 0.06 };
+                rah_info = Some((idx, step));
                 break;
             }
         }
-        let Some(shift_step) = rah_shift else {
+        let Some((rah_idx, shift_step)) = rah_info else {
             return None;
         };
 
-        // Total RAH resistance pool is 60% (starts at 15% each: resonance 0.85)
-        let dmg = fit.damage_profile.normalized();
-        let mut rah_res = [0.15_f64; 4]; // EM, Therm, Kin, Exp
+        let rah_mod = &fit.modules[rah_idx];
+        let mut rah_res = if rah_mod.rah_auto_adapt {
+            // Opt-in iterative convergence against incoming damage profile
+            let dmg = fit.damage_profile.normalized();
+            let mut r = [0.15_f64; 4]; // EM, Therm, Kin, Exp
+            let ship_base_res = {
+                let ship = &nodes[&NodeId::Ship];
+                [
+                    ship.attr(&self.sde, attrs::ARMOR_EM_DAMAGE_RESONANCE),
+                    ship.attr(&self.sde, attrs::ARMOR_THERMAL_DAMAGE_RESONANCE),
+                    ship.attr(&self.sde, attrs::ARMOR_KINETIC_DAMAGE_RESONANCE),
+                    ship.attr(&self.sde, attrs::ARMOR_EXPLOSIVE_DAMAGE_RESONANCE),
+                ]
+            };
 
-        let ship_base_res = {
-            let ship = &nodes[&NodeId::Ship];
-            [
-                ship.attr(&self.sde, attrs::ARMOR_EM_DAMAGE_RESONANCE),
-                ship.attr(&self.sde, attrs::ARMOR_THERMAL_DAMAGE_RESONANCE),
-                ship.attr(&self.sde, attrs::ARMOR_KINETIC_DAMAGE_RESONANCE),
-                ship.attr(&self.sde, attrs::ARMOR_EXPLOSIVE_DAMAGE_RESONANCE),
-            ]
-        };
-
-        // Iteratively converge RAH resistance pool toward highest incoming effective damage
-        for _ in 0..40 {
-            let mut taken = [0.0_f64; 4];
-            for i in 0..4 {
-                taken[i] = dmg[i] * ship_base_res[i] * (1.0 - rah_res[i]);
-            }
-            let max_taken = taken.iter().copied().fold(0.0_f64, f64::max);
-            if max_taken <= 1e-9 {
-                break;
-            }
-            // Shift from types taking below-average damage into types taking above-average damage
-            let avg = taken.iter().sum::<f64>() / 4.0;
-            let mut pool = 0.0;
-            let mut gainers = Vec::new();
-            for i in 0..4 {
-                if taken[i] < avg - 1e-6 && rah_res[i] > 0.0 {
-                    let take = rah_res[i].min(shift_step * 0.5);
-                    rah_res[i] -= take;
-                    pool += take;
-                } else if taken[i] > avg + 1e-6 {
-                    gainers.push(i);
+            for _ in 0..40 {
+                let mut taken = [0.0_f64; 4];
+                for i in 0..4 {
+                    taken[i] = dmg[i] * ship_base_res[i] * (1.0 - r[i]);
+                }
+                let max_taken = taken.iter().copied().fold(0.0_f64, f64::max);
+                if max_taken <= 1e-9 {
+                    break;
+                }
+                let avg = taken.iter().sum::<f64>() / 4.0;
+                let mut pool = 0.0;
+                let mut gainers = Vec::new();
+                for i in 0..4 {
+                    if taken[i] < avg - 1e-6 && r[i] > 0.0 {
+                        let take = r[i].min(shift_step * 0.5);
+                        r[i] -= take;
+                        pool += take;
+                    } else if taken[i] > avg + 1e-6 {
+                        gainers.push(i);
+                    }
+                }
+                if gainers.is_empty() || pool <= 1e-9 {
+                    break;
+                }
+                let share = pool / gainers.len() as f64;
+                for i in gainers {
+                    r[i] = (r[i] + share).min(0.60);
                 }
             }
-            if gainers.is_empty() || pool <= 1e-9 {
-                break;
+            r
+        } else {
+            // Manual or default unshifted 15/15/15/15 split — independent of Defense damage profile
+            let mut r = rah_mod.rah_resists.unwrap_or([0.15, 0.15, 0.15, 0.15]);
+            for v in &mut r {
+                *v = v.clamp(0.0, 0.60);
             }
-            let share = pool / gainers.len() as f64;
-            for i in gainers {
-                rah_res[i] = (rah_res[i] + share).min(0.60);
+            let sum: f64 = r.iter().sum();
+            if sum > 0.60 + 1e-6 {
+                let scale = 0.60 / sum;
+                for v in &mut r {
+                    *v *= scale;
+                }
             }
+            r
+        };
+
+        // Clamp clean floating point bounds
+        for v in &mut rah_res {
+            *v = v.clamp(0.0, 0.60);
         }
 
-        // Apply converged RAH resonances to Ship armor resonances
+        // Apply RAH resonances to Ship armor resonances (non-stacking-penalized in EVE)
         if let Some(ship) = nodes.get_mut(&NodeId::Ship) {
             let attr_ids = [
                 attrs::ARMOR_EM_DAMAGE_RESONANCE,
@@ -1738,12 +1763,20 @@ impl DogmaEngine {
                                 format!("{:.1}%", pct)
                             }
                         };
+                        let mode_hint = if m.rah_auto_adapt {
+                            "Auto-adapted to Defense damage profile — click to edit"
+                        } else {
+                            "EM | Thermal | Kinetic | Explosive armor resists (independent of damage profile — click to edit)"
+                        };
                         (
                             format!("{} | {} | {} | {}", f(r[0]), f(r[1]), f(r[2]), f(r[3])),
-                            "Converged EM | Thermal | Kinetic | Explosive armor resistances".to_string(),
+                            mode_hint.to_string(),
                         )
                     } else {
-                        ("15% | 15% | 15% | 15%".to_string(), "Base RAH shifts".to_string())
+                        (
+                            "15% | 15% | 15% | 15%".to_string(),
+                            "Base RAH resists (click to edit)".to_string(),
+                        )
                     }
                 } else {
                     (String::new(), String::new())

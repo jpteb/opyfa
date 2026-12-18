@@ -148,6 +148,8 @@ pub fn parse_eft(input: &str, sde: &SdeBundle) -> Result<(FitState, Vec<String>)
                     charge_type_id,
                     mutaplasmid_overrides: Default::default(),
                     spool_factor: None,
+                    rah_resists: None,
+                    rah_auto_adapt: false,
                 });
             }
             SlotType::Cargo => {

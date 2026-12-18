@@ -61,7 +61,8 @@
         "type_id": 4405,
         "slot": "Low",
         "state": "Active",
-        "charge_type_id": null
+        "charge_type_id": null,
+        "rah_auto_adapt": true
       },
       {
         "type_id": 3530,

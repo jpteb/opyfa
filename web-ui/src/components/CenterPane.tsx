@@ -42,6 +42,11 @@ interface CenterPaneProps {
   onSetModulesState: (indices: number[], state: ModuleState) => void;
   onChangeModulesCharge: (indices: number[], chargeId: number | null) => void;
   onChangeSpoolFactor: (idx: number, factor: number) => void;
+  onUpdateRah: (
+    idx: number,
+    rahResists: [number, number, number, number] | null,
+    autoAdapt: boolean,
+  ) => void;
   onSwapModulesVariant: (indices: number[], newTypeId: number) => void;
   onDuplicateModule: (idx: number) => void;
   onFillWithModule: (idx: number) => void;
@@ -56,6 +61,22 @@ interface CenterPaneProps {
   getPrice: (typeId: number) => number | undefined;
   additions: CenterAdditionsHandlers;
 }
+
+const RAH_GROUP_ID = 1150;
+
+const RAH_PRESETS: { label: string; short: string; resists: [number, number, number, number] }[] = [
+  { label: 'Base', short: '15 | 15 | 15 | 15', resists: [0.15, 0.15, 0.15, 0.15] },
+  { label: 'EM', short: '60 | 0 | 0 | 0', resists: [0.6, 0, 0, 0] },
+  { label: 'Thermal', short: '0 | 60 | 0 | 0', resists: [0, 0.6, 0, 0] },
+  { label: 'Kinetic', short: '0 | 0 | 60 | 0', resists: [0, 0, 0.6, 0] },
+  { label: 'Explosive', short: '0 | 0 | 0 | 60', resists: [0, 0, 0, 0.6] },
+  { label: 'EM / Thermal', short: '30 | 30 | 0 | 0', resists: [0.3, 0.3, 0, 0] },
+  { label: 'Thermal / Kinetic', short: '0 | 30 | 30 | 0', resists: [0, 0.3, 0.3, 0] },
+  { label: 'Kinetic / Explosive', short: '0 | 0 | 30 | 30', resists: [0, 0, 0.3, 0.3] },
+  { label: 'EM / Kinetic', short: '30 | 0 | 30 | 0', resists: [0.3, 0, 0.3, 0] },
+  { label: 'EM / Explosive', short: '30 | 0 | 0 | 30', resists: [0.3, 0, 0, 0.3] },
+  { label: 'Thermal / Explosive', short: '0 | 30 | 0 | 30', resists: [0, 0.3, 0, 0.3] },
+];
 
 const RACKS: { slot: SlotType; label: string; short: string }[] = [
   { slot: 'High', label: 'High Slots', short: 'HI' },
@@ -132,6 +153,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
   onSetModulesState,
   onChangeModulesCharge,
   onChangeSpoolFactor,
+  onUpdateRah,
   onSwapModulesVariant,
   onDuplicateModule,
   onFillWithModule,
@@ -157,8 +179,9 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
     | null
   >(null);
   const [activeSubmenu, setActiveSubmenu] = useState<
-    { kind: 'charge' | 'variations'; anchor: AnchorRect } | null
+    { kind: 'charge' | 'variations' | 'rah'; anchor: AnchorRect } | null
   >(null);
+  const [rahDraft, setRahDraft] = useState<[string, string, string, string]>(['15', '15', '15', '15']);
   const [activeChargeSub, setActiveChargeSub] = useState<
     { groupIndex: number; anchor: AnchorRect } | null
   >(null);
@@ -517,6 +540,42 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
         ? placeSubmenu(activeSubmenu.anchor, 275, Math.min(360, variants.length * 28 + 30))
         : null;
 
+    const isRah = primaryInfo?.group_id === RAH_GROUP_ID && validTargets.length === 1;
+    const rahSubPos =
+      activeSubmenu?.kind === 'rah' && isRah
+        ? placeSubmenu(activeSubmenu.anchor, 250, 410)
+        : null;
+    const currentRah = primaryMod.rah_resists ?? [0.15, 0.15, 0.15, 0.15];
+    const isRahAuto = Boolean(primaryMod.rah_auto_adapt);
+    const matchesRahPreset = (p: [number, number, number, number]) =>
+      !isRahAuto &&
+      Math.abs(currentRah[0] - p[0]) < 1e-4 &&
+      Math.abs(currentRah[1] - p[1]) < 1e-4 &&
+      Math.abs(currentRah[2] - p[2]) < 1e-4 &&
+      Math.abs(currentRah[3] - p[3]) < 1e-4;
+
+    const openRahSubmenu = (anchor: AnchorRect) => {
+      setActiveSubmenu({ kind: 'rah', anchor });
+      setActiveChargeSub(null);
+      setRahDraft([
+        String(Math.round(currentRah[0] * 100)),
+        String(Math.round(currentRah[1] * 100)),
+        String(Math.round(currentRah[2] * 100)),
+        String(Math.round(currentRah[3] * 100)),
+      ]);
+    };
+
+    const applyCustomRah = () => {
+      const vals = rahDraft.map((s) => Math.max(0, Math.min(60, Number(s) || 0)) / 100) as [
+        number,
+        number,
+        number,
+        number,
+      ];
+      onUpdateRah(contextMenu.moduleIndex, vals, false);
+      closeContextMenu();
+    };
+
     const activeChargeGroup: ChargeGroup | null =
       activeSubmenu?.kind === 'charge' && activeChargeSub
         ? (groupedCharges.groups[activeChargeSub.groupIndex] ?? null)
@@ -569,6 +628,18 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
           </div>
 
           <div className="ctx-section">
+            {isRah && (
+              <button
+                type="button"
+                className={`ctx-item ctx-has-sub ${activeSubmenu?.kind === 'rah' ? 'sub-open' : ''}`}
+                onMouseEnter={(e) => openRahSubmenu(toAnchor(e.currentTarget))}
+                onClick={(e) => openRahSubmenu(toAnchor(e.currentTarget))}
+              >
+                <span>RAH Resists{isRahAuto ? ' (Auto)' : ''}</span>
+                <span className="ctx-arrow">▸</span>
+              </button>
+            )}
+
             {groupedCharges.groups.length > 0 && (
               <button
                 type="button"
@@ -692,6 +763,76 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Level-1 Submenu: Reactive Armor Hardener Resists */}
+        {activeSubmenu?.kind === 'rah' && rahSubPos && (
+          <div
+            className="context-menu ctx-submenu"
+            style={{ left: rahSubPos.left, top: rahSubPos.top, width: 250 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className={`ctx-item ${isRahAuto ? 'current' : ''}`}
+              onClick={() => {
+                onUpdateRah(contextMenu.moduleIndex, primaryMod.rah_resists ?? null, !isRahAuto);
+                closeContextMenu();
+              }}
+            >
+              <span>{isRahAuto ? '✓ ' : ''}Auto-Adapt to Damage Profile</span>
+            </button>
+            <div className="ctx-divider-line" />
+            <div className="ctx-submenu-scroll">
+              {RAH_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  className={`ctx-item ${matchesRahPreset(p.resists) ? 'current' : ''}`}
+                  onClick={() => {
+                    onUpdateRah(contextMenu.moduleIndex, p.resists, false);
+                    closeContextMenu();
+                  }}
+                >
+                  <span>{p.label}</span>
+                  <span className="mono muted" style={{ fontSize: 10 }}>
+                    {p.short}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="ctx-divider-line" />
+            <div className="ctx-label">Custom % (EM / TH / KI / EX · max 60)</div>
+            <form
+              className="ctx-rah-custom"
+              onSubmit={(e) => {
+                e.preventDefault();
+                applyCustomRah();
+              }}
+            >
+              {(['EM', 'TH', 'KI', 'EX'] as const).map((lbl, i) => (
+                <input
+                  key={lbl}
+                  type="number"
+                  min={0}
+                  max={60}
+                  step={1}
+                  className="ctx-rah-input mono"
+                  value={rahDraft[i]}
+                  title={`${lbl} %`}
+                  aria-label={`RAH ${lbl} percent`}
+                  onChange={(e) => {
+                    const next: [string, string, string, string] = [...rahDraft];
+                    next[i] = e.target.value;
+                    setRahDraft(next);
+                  }}
+                />
+              ))}
+              <button type="submit" className="ctx-pill active">
+                Set
+              </button>
+            </form>
+          </div>
+        )}
 
         {/* Level-1 Submenu: Pyfa Grouped Charges */}
         {activeSubmenu?.kind === 'charge' && chargeSubPos && (
@@ -863,6 +1004,46 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
             ))}
           </div>
         </div>
+
+        {data.primaryInfo?.group_id === RAH_GROUP_ID && data.validTargets.length === 1 && (
+          <div className="ctx-section">
+            <span className="ctx-label">RAH Resists</span>
+            <div className="ctx-variants-list">
+              <button
+                type="button"
+                className={`ctx-item ${data.primaryMod.rah_auto_adapt ? 'current' : ''}`}
+                onClick={() => {
+                  onUpdateRah(
+                    primaryIdx,
+                    data.primaryMod.rah_resists ?? null,
+                    !data.primaryMod.rah_auto_adapt,
+                  );
+                  closeFn();
+                }}
+              >
+                <span>
+                  {data.primaryMod.rah_auto_adapt ? '✓ ' : ''}Auto-Adapt to Damage Profile
+                </span>
+              </button>
+              {RAH_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    onUpdateRah(primaryIdx, p.resists, false);
+                    closeFn();
+                  }}
+                >
+                  <span>{p.label}</span>
+                  <span className="mono muted" style={{ fontSize: 10 }}>
+                    {p.short}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {data.groupedCharges.groups.length > 0 && (
           <div className="ctx-section">

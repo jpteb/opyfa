@@ -35,6 +35,8 @@ mod tests {
                 charge_type_id: Some(21898),
                 mutaplasmid_overrides: BTreeMap::new(),
                 spool_factor: None,
+                rah_resists: None,
+                rah_auto_adapt: false,
             },
             FittedModule {
                 type_id: 5975,
@@ -43,6 +45,8 @@ mod tests {
                 charge_type_id: None,
                 mutaplasmid_overrides: BTreeMap::from([(50, 14.5)]),
                 spool_factor: None,
+                rah_resists: None,
+                rah_auto_adapt: false,
             },
             FittedModule {
                 type_id: 2048,
@@ -51,6 +55,8 @@ mod tests {
                 charge_type_id: None,
                 mutaplasmid_overrides: BTreeMap::new(),
                 spool_factor: None,
+                rah_resists: None,
+                rah_auto_adapt: false,
             },
             FittedModule {
                 type_id: 31059,
@@ -59,6 +65,8 @@ mod tests {
                 charge_type_id: None,
                 mutaplasmid_overrides: BTreeMap::new(),
                 spool_factor: None,
+                rah_resists: None,
+                rah_auto_adapt: false,
             },
         ];
         fit

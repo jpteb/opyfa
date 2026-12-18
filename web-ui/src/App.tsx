@@ -1607,6 +1607,16 @@ export function App() {
                 ),
               }))
             }
+            onUpdateRah={(idx, rahResists, autoAdapt) =>
+              updateActiveFit((fit) => ({
+                ...fit,
+                modules: fit.modules.map((m, i) =>
+                  i === idx
+                    ? { ...m, rah_resists: rahResists, rah_auto_adapt: autoAdapt }
+                    : m,
+                ),
+              }))
+            }
             onSwapModulesVariant={handleSwapModulesVariant}
             onDuplicateModule={handleDuplicateModule}
             onFillWithModule={handleFillWithModule}

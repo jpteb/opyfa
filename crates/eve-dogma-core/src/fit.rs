@@ -61,6 +61,19 @@ pub struct FittedModule {
     /// Optional Triglavian spool-up factor in `[0.0, 1.0]` (0.0 = base, 1.0 = max spool).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spool_factor: Option<f64>,
+    /// Optional manual Reactive Armor Hardener resistance split `[em, therm, kin, exp]`
+    /// (each in `[0.0, 0.60]`, total pool `<= 0.60`). When `None` and `rah_auto_adapt == false`,
+    /// uses EVE's unshifted base `[0.15, 0.15, 0.15, 0.15]`, independent of the Defense damage profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rah_resists: Option<[f64; 4]>,
+    /// When `true`, iteratively adapts RAH resists to `FitState.damage_profile`.
+    /// Defaults to `false` so RAH resists remain independent of the Defense damage profile.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rah_auto_adapt: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// A stack of drones in the drone bay.

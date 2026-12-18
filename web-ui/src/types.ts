@@ -18,6 +18,8 @@ export interface FittedModule {
   charge_type_id?: number | null;
   mutaplasmid_overrides?: Record<string, number>;
   spool_factor?: number | null;
+  rah_resists?: [number, number, number, number] | null;
+  rah_auto_adapt?: boolean;
 }
 
 export interface FittedDrone {

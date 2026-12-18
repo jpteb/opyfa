@@ -46,6 +46,8 @@ fn m(type_id: u32, slot: SlotType, state: ModuleState, charge: Option<u32>) -> F
         charge_type_id: charge,
         mutaplasmid_overrides: BTreeMap::new(),
         spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
     }
 }
 

@@ -103,6 +103,8 @@ pub fn parse_dna(input: &str, sde: &SdeBundle) -> Result<FitState, DnaError> {
                     charge_type_id: None,
                     mutaplasmid_overrides: Default::default(),
                     spool_factor: None,
+                    rah_resists: None,
+                    rah_auto_adapt: false,
                 });
             }
             continue;
@@ -134,6 +136,8 @@ pub fn parse_dna(input: &str, sde: &SdeBundle) -> Result<FitState, DnaError> {
                     charge_type_id: None,
                     mutaplasmid_overrides: Default::default(),
                     spool_factor: None,
+                    rah_resists: None,
+                    rah_auto_adapt: false,
                 });
             }
         }
