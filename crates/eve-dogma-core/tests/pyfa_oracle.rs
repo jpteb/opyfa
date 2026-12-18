@@ -1181,6 +1181,90 @@ fn verify_ancillary_armor_repairer_and_shield_booster_mechanics() {
     );
 }
 
+#[test]
+fn verify_augoror_self_projected_cap_chain() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web-ui/public/sde/sde-3857798.bin.zst");
+    if !path.exists() {
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let sde = SdeBundle::from_zstd_bytes(&bytes).unwrap();
+    let name_idx = sde.build_name_index();
+    let engine = DogmaEngine::new(sde);
+
+    let mk = |tid: u32, slot: SlotType, state: ModuleState| FittedModule {
+        type_id: tid,
+        slot,
+        state,
+        charge_type_id: None,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    };
+
+    // [Augoror, Cap transfer aug]
+    let mut aug = FitState::new(name_idx["augoror"], "Cap transfer aug");
+    aug.modules = vec![
+        mk(name_idx["damage control ii"], SlotType::Low, ModuleState::Online),
+        mk(name_idx["multispectrum coating ii"], SlotType::Low, ModuleState::Online),
+        mk(name_idx["multispectrum energized membrane ii"], SlotType::Low, ModuleState::Online),
+        mk(name_idx["explosive armor hardener ii"], SlotType::Low, ModuleState::Active),
+        mk(name_idx["800mm rolled tungsten compact plates"], SlotType::Low, ModuleState::Online),
+        mk(name_idx["f-90 compact sensor booster"], SlotType::Mid, ModuleState::Active),
+        mk(name_idx["10mn y-s8 compact afterburner"], SlotType::Mid, ModuleState::Active),
+        mk(name_idx["eutectic compact cap recharger"], SlotType::Mid, ModuleState::Online),
+        mk(name_idx["medium inductive compact remote capacitor transmitter"], SlotType::High, ModuleState::Active),
+        mk(name_idx["medium inductive compact remote capacitor transmitter"], SlotType::High, ModuleState::Active),
+        mk(name_idx["medium inductive compact remote capacitor transmitter"], SlotType::High, ModuleState::Active),
+        mk(name_idx["medium inductive compact remote capacitor transmitter"], SlotType::High, ModuleState::Active),
+        mk(name_idx["large remote capacitor transmitter ii"], SlotType::High, ModuleState::Active),
+        mk(name_idx["medium trimark armor pump i"], SlotType::Rig, ModuleState::Online),
+        mk(name_idx["medium trimark armor pump i"], SlotType::Rig, ModuleState::Online),
+        mk(name_idx["medium ancillary current router i"], SlotType::Rig, ModuleState::Online),
+    ];
+
+    let solo = engine.calculate(&aug);
+    // Remote Cap Transmitters on self must report negative cap drain in module_stats (not positive injection)
+    assert!(
+        solo.module_stats[8].cap_rate_gjs < 0.0,
+        "Own Remote Cap Transmitter must drain cap on self, got {:.2} GJ/s",
+        solo.module_stats[8].cap_rate_gjs
+    );
+    assert!(
+        !solo.capacitor.stable,
+        "Solo Augoror running 5 remote cap transmitters should be cap-unstable (got stable={})",
+        solo.capacitor.stable
+    );
+
+    // Project the Augoror fit onto ITSELF (1x cap-chain buddy)
+    let chained = engine.calculate_with_external(&aug, &[(aug.clone(), 1)], &[]);
+    println!(
+        "Augoror SOLO: stable={}, drain={:.2} GJ/s, delta={:.2} GJ/s, lasts={:?}s",
+        solo.capacitor.stable, solo.capacitor.total_drain_gjs, solo.capacitor.peak_delta_gjs, solo.capacitor.time_to_empty_s
+    );
+    println!(
+        "Augoror SELF-PROJECTED (1x): stable={} ({:.1}%), net_drain={:.2} GJ/s, delta={:.2} GJ/s",
+        chained.capacitor.stable,
+        chained.capacitor.stable_fraction * 100.0,
+        chained.capacitor.total_drain_gjs,
+        chained.capacitor.peak_delta_gjs
+    );
+    assert!(
+        chained.capacitor.total_drain_gjs < solo.capacitor.total_drain_gjs - 50.0,
+        "Self-projected Augoror must receive large incoming remote capacitor transfer: solo_drain={:.2}, chained_drain={:.2}",
+        solo.capacitor.total_drain_gjs,
+        chained.capacitor.total_drain_gjs
+    );
+    assert!(
+        chained.capacitor.stable,
+        "Self-projected Augoror cap chain should be cap-stable! (net_drain={:.2}, peak_delta={:.2})",
+        chained.capacitor.total_drain_gjs,
+        chained.capacitor.peak_delta_gjs
+    );
+}
+
 
 
 

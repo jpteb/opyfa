@@ -880,18 +880,26 @@ fn resolve_external_fits(
         .map(|f| (f.id.as_str(), f))
         .collect();
 
+    let resolve_ref = |fit_id: &str| -> Option<FitState> {
+        if fit_id == fit.id {
+            Some(fit.clone())
+        } else {
+            by_id.get(fit_id).map(|f| (*f).clone())
+        }
+    };
+
     let proj: Vec<(FitState, u32)> = fit
         .projected_fits
         .iter()
-        .filter(|r| r.active && r.count > 0 && r.fit_id != fit.id)
-        .filter_map(|r| by_id.get(r.fit_id.as_str()).map(|f| ((*f).clone(), r.count)))
+        .filter(|r| r.active && r.count > 0)
+        .filter_map(|r| resolve_ref(r.fit_id.as_str()).map(|f| (f, r.count)))
         .collect();
 
     let cmd: Vec<(FitState, u32)> = fit
         .command_fits
         .iter()
-        .filter(|r| r.active && r.count > 0 && r.fit_id != fit.id)
-        .filter_map(|r| by_id.get(r.fit_id.as_str()).map(|f| ((*f).clone(), r.count)))
+        .filter(|r| r.active && r.count > 0)
+        .filter_map(|r| resolve_ref(r.fit_id.as_str()).map(|f| (f, r.count)))
         .collect();
 
     (proj, cmd)

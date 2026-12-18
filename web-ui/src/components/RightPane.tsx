@@ -323,8 +323,12 @@ export const RightPane: React.FC<RightPaneProps> = ({
             <span className="mono">+{capacitor.peak_recharge_gjs.toFixed(1)} GJ/s</span>
           </div>
           <div className="kv-row">
-            <span>Active Drain</span>
-            <span className="mono">−{capacitor.total_drain_gjs.toFixed(1)} GJ/s</span>
+            <span>{capacitor.total_drain_gjs < 0 ? 'Net Cap Inflow' : 'Active Drain'}</span>
+            <span className={`mono ${capacitor.total_drain_gjs < 0 ? 'text-good' : ''}`}>
+              {capacitor.total_drain_gjs < 0
+                ? `+${Math.abs(capacitor.total_drain_gjs).toFixed(1)} GJ/s`
+                : `−${capacitor.total_drain_gjs.toFixed(1)} GJ/s`}
+            </span>
           </div>
           <div className="kv-row">
             <span>Peak Delta</span>

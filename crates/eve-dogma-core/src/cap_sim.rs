@@ -27,7 +27,7 @@ struct CapEvent {
 
 impl PartialEq for CapEvent {
     fn eq(&self, other: &Self) -> bool {
-        self.time_ms == other.time_ms
+        self.time_ms == other.time_ms && self.cap_need.to_bits() == other.cap_need.to_bits()
     }
 }
 impl Eq for CapEvent {}
@@ -40,8 +40,17 @@ impl PartialOrd for CapEvent {
 
 impl Ord for CapEvent {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Min-heap by earliest activation time
-        other.time_ms.cmp(&self.time_ms)
+        // Min-heap by earliest activation time; on ties, process drains (>0) before
+        // incoming cap transfers/injections (<0) so synchronized cap-chain pulses
+        // don't artificially clip against 100% max capacitor.
+        other
+            .time_ms
+            .cmp(&self.time_ms)
+            .then_with(|| {
+                self.cap_need
+                    .partial_cmp(&other.cap_need)
+                    .unwrap_or(Ordering::Equal)
+            })
     }
 }
 

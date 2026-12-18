@@ -1992,6 +1992,7 @@ impl DogmaEngine {
                     .unwrap_or(0.0)
             };
             let nos_transfer = node.attr(&self.sde, attrs::POWER_TRANSFER_AMOUNT);
+            let is_remote_cap_xfer = node.group_id == 67;
             let cap_rate_gjs = if eff_state.is_active_or_higher() && cycle_time_s > 0.0 {
                 if charge_cap_bonus > 0.0 {
                     let shots = charge_count.max(1) as f64;
@@ -2001,7 +2002,7 @@ impl DogmaEngine {
                     } else {
                         0.0
                     }
-                } else if nos_transfer > 0.0 {
+                } else if nos_transfer > 0.0 && !is_remote_cap_xfer {
                     nos_transfer / cycle_time_s
                 } else if cap_need.abs() > 1e-6 {
                     -(cap_need / cycle_time_s)

@@ -242,18 +242,21 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
   const notes = fit.notes ?? '';
 
   const otherFits = libraryFits.filter((f) => f.id !== fit.id);
-  const fitById = new Map(libraryFits.map((f) => [f.id, f]));
+  const allProjectableFits = libraryFits.some((f) => f.id === fit.id)
+    ? libraryFits.map((f) => (f.id === fit.id ? fit : f))
+    : [fit, ...libraryFits];
+  const fitById = new Map(allProjectableFits.map((f) => [f.id, f]));
 
   const isCommandFitCandidate = (candidate: FitState) =>
     candidate.modules.some((m) => getItemInfo(m.type_id)?.group_id === COMMAND_BURST_GROUP_ID);
 
-  const commandCandidates = otherFits.filter(isCommandFitCandidate);
+  const commandCandidates = allProjectableFits.filter(isCommandFitCandidate);
   const nonCommandCandidates = otherFits.filter((f) => !isCommandFitCandidate(f));
 
-  // Group otherFits by folder for the Projected Fit right-click submenu
+  // Group allProjectableFits (including self!) by folder for the Projected Fit right-click submenu
   const projectedFitsByFolder = (() => {
     const map = new Map<string, FitState[]>();
-    for (const f of otherFits) {
+    for (const f of allProjectableFits) {
       const folder = f.folder || 'Custom';
       const arr = map.get(folder) ?? [];
       arr.push(f);
@@ -286,9 +289,16 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
       if (!info) return false;
       if (info.uses_turret_hardpoint || info.uses_launcher_hardpoint) return false;
       return (
-        info.slot === 'High' ||
-        info.slot === 'Mid'
-      ) && !info.name.includes('Afterburner') && !info.name.includes('Microwarpdrive') && !info.name.includes('Shield Hardener') && !info.name.includes('Shield Booster') && !info.name.includes('Command Burst');
+        (info.slot === 'High' || info.slot === 'Mid') &&
+        !info.name.includes('Afterburner') &&
+        !info.name.includes('Microwarpdrive') &&
+        !info.name.includes('Shield Hardener') &&
+        !info.name.includes('Shield Booster') &&
+        !info.name.includes('Sensor Booster') &&
+        !info.name.includes('Cap Recharger') &&
+        !info.name.includes('Capacitor Booster') &&
+        !info.name.includes('Command Burst')
+      );
     });
     if (activeMods.length === 0) return 'Uses active targeted modules on this fit';
     const counts = new Map<string, number>();
@@ -1073,7 +1083,9 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                               {src ? (
                                 <div className="saved-fit-row-info">
                                   <span className="saved-fit-title">
-                                    <span className="saved-fit-badge">FIT</span>
+                                    <span className="saved-fit-badge">
+                                      {src.id === fit.id ? 'SELF' : 'FIT'}
+                                    </span>
                                     <strong>[{getShipName(src.ship_type_id)}]</strong> {src.name}
                                   </span>
                                   <span className="saved-fit-sub muted">
@@ -1085,7 +1097,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                               )}
                             </td>
                             <td className="col-act">
-                              {src && (
+                              {src && src.id !== fit.id && (
                                 <button
                                   type="button"
                                   className="icon-btn"
@@ -1504,9 +1516,11 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
               ? placeSubmenu(
                   subMenu.anchor,
                   270,
-                  Math.min(380, (otherFits.length + projectedFitsByFolder.length) * 28 + 34),
+                  Math.min(380, (allProjectableFits.length + projectedFitsByFolder.length) * 28 + 34),
                 )
               : null;
+
+          const selfProjected = projectedFits.find((p) => p.fit_id === fit.id);
 
           return (
             <>
@@ -1530,7 +1544,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                       >
                         <span>{pf.active ? 'Deactivate Fit' : 'Activate Fit'}</span>
                       </button>
-                      {pfSrc && (
+                      {pfSrc && pfSrc.id !== fit.id && (
                         <button
                           type="button"
                           className="ctx-item"
@@ -1584,7 +1598,26 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                     </button>
                   )}
 
-                  {otherFits.length > 0 ? (
+                  <button
+                    type="button"
+                    className={`ctx-item ${selfProjected ? 'current' : ''}`}
+                    onMouseEnter={() => setSubMenu(null)}
+                    onClick={() => {
+                      onAddProjectedFit(fit.id);
+                      closeCtx();
+                    }}
+                  >
+                    <span>
+                      {selfProjected ? 'Project This Fit Again (+1)' : 'Project This Fit (Self)'}
+                    </span>
+                    {selfProjected && (
+                      <span className="mono muted" style={{ fontSize: 10 }}>
+                        {selfProjected.count}×
+                      </span>
+                    )}
+                  </button>
+
+                  {allProjectableFits.length > 0 && (
                     <button
                       type="button"
                       className={`ctx-item ctx-has-sub ${subMenu?.kind === 'projected-fits' ? 'sub-open' : ''}`}
@@ -1598,10 +1631,6 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                       <span>Add Projected Fit</span>
                       <span className="ctx-arrow">▸</span>
                     </button>
-                  ) : (
-                    <div className="ctx-item muted" style={{ cursor: 'default' }}>
-                      No other saved fits
-                    </div>
                   )}
 
                   {pf && ctxMenu.kind === 'projected-fit' && (
@@ -1660,6 +1689,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                         <div className="ctx-label">{folder}</div>
                         {fitsInFolder.map((f) => {
                           const existing = projectedFits.find((p) => p.fit_id === f.id);
+                          const isSelf = f.id === fit.id;
                           return (
                             <button
                               key={f.id}
@@ -1672,6 +1702,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                             >
                               <span className="ctx-variant-name">
                                 [{getShipName(f.ship_type_id)}] {f.name}
+                                {isSelf ? ' (self)' : ''}
                               </span>
                               {existing && (
                                 <span className="mono muted" style={{ fontSize: 10 }}>

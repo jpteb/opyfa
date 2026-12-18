@@ -855,8 +855,11 @@ export function App() {
 
   const handleAddProjectedFit = useCallback(
     (sourceFitId: string) => {
-      if (!activeFit || sourceFitId === activeFit.id) return;
-      const src = library.fits.find((f) => f.id === sourceFitId);
+      if (!activeFit) return;
+      const src =
+        sourceFitId === activeFit.id
+          ? activeFit
+          : library.fits.find((f) => f.id === sourceFitId);
       if (!src) return;
       updateActiveFit((fit) => {
         const cur = fit.projected_fits ?? [];
@@ -875,15 +878,23 @@ export function App() {
         };
       });
       setAdditionsTab('projected');
-      showToast(`Projected [${getShipName(src.ship_type_id)}] ${src.name}`);
+      const isSelf = sourceFitId === activeFit.id;
+      showToast(
+        isSelf
+          ? `Projected [${getShipName(src.ship_type_id)}] ${src.name} onto itself`
+          : `Projected [${getShipName(src.ship_type_id)}] ${src.name}`,
+      );
     },
     [activeFit, library.fits, updateActiveFit, getShipName, showToast],
   );
 
   const handleAddCommandFit = useCallback(
     (sourceFitId: string) => {
-      if (!activeFit || sourceFitId === activeFit.id) return;
-      const src = library.fits.find((f) => f.id === sourceFitId);
+      if (!activeFit) return;
+      const src =
+        sourceFitId === activeFit.id
+          ? activeFit
+          : library.fits.find((f) => f.id === sourceFitId);
       if (!src) return;
       updateActiveFit((fit) => {
         const cur = fit.command_fits ?? [];
