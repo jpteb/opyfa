@@ -54,10 +54,14 @@ pub struct OffenseStats {
     pub turret_dps: f64,
     pub missile_dps: f64,
     pub drone_dps: f64,
+    #[serde(default)]
+    pub smartbomb_dps: f64,
     pub total_volley: f64,
     pub turret_volley: f64,
     pub missile_volley: f64,
     pub drone_volley: f64,
+    #[serde(default)]
+    pub smartbomb_volley: f64,
     pub em_dps: f64,
     pub thermal_dps: f64,
     pub kinetic_dps: f64,

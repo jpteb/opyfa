@@ -46,6 +46,7 @@ pub mod groups {
     pub const MISSILE_LAUNCHER_ROCKET: u32 = 507;
     pub const REACTIVE_ARMOR_HARDENER: u32 = 1150;
     pub const STRATEGIC_CRUISER: u32 = 963;
+    pub const SMARTBOMB: u32 = 72;
 }
 
 /// Well-known EVE Dogma Attribute IDs (CCP SDE IDs).

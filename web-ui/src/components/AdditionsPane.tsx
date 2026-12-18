@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { formatIsk } from '../esi/marketPrices';
 import type {
   AdditionsTab,
   FitState,
   GroupedCharges,
+  ImplantSetFamily,
   ItemSummary,
   ShipStats,
 } from '../types';
@@ -12,6 +13,7 @@ export interface AdditionsPaneProps {
   fit: FitState;
   stats: ShipStats;
   libraryFits: FitState[];
+  implantSets: ImplantSetFamily[];
   getShipName: (typeId: number) => string;
   onOpenFitInTab: (fitId: string) => void;
   activeTab: AdditionsTab;
@@ -21,8 +23,11 @@ export interface AdditionsPaneProps {
   onToggleCollapsed: () => void;
   onResizeStart: (e: React.MouseEvent) => void;
   // Drones
+  onToggleDroneStackActive: (idx: number) => void;
   onUpdateDroneActive: (idx: number, delta: number) => void;
   onUpdateDroneQty: (idx: number, delta: number) => void;
+  onSwapDroneVariant: (idx: number, newTypeId: number) => void;
+  onDuplicateDrone: (idx: number) => void;
   onRemoveDrone: (idx: number) => void;
   // Fighters
   onUpdateFighterActive: (idx: number, delta: number) => void;
@@ -34,6 +39,9 @@ export interface AdditionsPaneProps {
   onRemoveCargo: (idx: number) => void;
   // Implants & Boosters
   onToggleImplant: (idx: number) => void;
+  onSwapImplantVariant: (idx: number, newTypeId: number) => void;
+  onApplyImplantSet: (family: string, grade: string, implantTypeIds: number[]) => void;
+  onClearImplants: () => void;
   onRemoveImplant: (idx: number) => void;
   onToggleBooster: (idx: number) => void;
   onRemoveBooster: (idx: number) => void;
@@ -62,9 +70,51 @@ export interface AdditionsPaneProps {
   // Drop & Lookups
   onDropItemToAdditions: (item: ItemSummary, activeTab: AdditionsTab) => void;
   getItemInfo: (typeId: number) => ItemSummary | null;
+  getMetaVariants: (typeId: number) => ItemSummary[];
   getGroupedCharges: (typeId: number) => GroupedCharges;
   getPrice: (typeId: number) => number | undefined;
   searchItems: (query: string) => ItemSummary[];
+}
+
+interface AnchorRect {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+function placeSubmenu(
+  anchor: AnchorRect,
+  width: number,
+  estimatedHeight: number,
+): { left: number; top: number } {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  let left = anchor.right - 2;
+  if (left + width > vw - 8) {
+    left = Math.max(8, anchor.left - width + 2);
+  }
+  const top = Math.max(8, Math.min(anchor.top - 4, vh - Math.min(estimatedHeight, vh - 16) - 8));
+  return { left, top };
+}
+
+function metaBadgeClass(metaGroup: string): string {
+  switch (metaGroup) {
+    case 'T2':
+      return 'meta-t2';
+    case 'Faction':
+      return 'meta-faction';
+    case 'Deadspace':
+      return 'meta-deadspace';
+    case 'Officer':
+      return 'meta-officer';
+    case 'Storyline':
+      return 'meta-storyline';
+    case 'T3':
+      return 'meta-t3';
+    default:
+      return 'meta-t1';
+  }
 }
 
 function fmtVol(v: number): string {
@@ -97,6 +147,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
   fit,
   stats,
   libraryFits,
+  implantSets,
   getShipName,
   onOpenFitInTab,
   activeTab,
@@ -105,8 +156,11 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
   onChangeTab,
   onToggleCollapsed,
   onResizeStart,
+  onToggleDroneStackActive,
   onUpdateDroneActive,
   onUpdateDroneQty,
+  onSwapDroneVariant,
+  onDuplicateDrone,
   onRemoveDrone,
   onUpdateFighterActive,
   onUpdateFighterQty,
@@ -115,6 +169,9 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
   onUpdateCargoQty,
   onRemoveCargo,
   onToggleImplant,
+  onSwapImplantVariant,
+  onApplyImplantSet,
+  onClearImplants,
   onRemoveImplant,
   onToggleBooster,
   onRemoveBooster,
@@ -137,6 +194,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
   onChangeNotes,
   onDropItemToAdditions,
   getItemInfo,
+  getMetaVariants,
   getGroupedCharges,
   getPrice,
   searchItems,
@@ -145,6 +203,40 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
   const [quickQuery, setQuickQuery] = useState('');
   const [selectedProjectedFitId, setSelectedProjectedFitId] = useState('');
   const [selectedCommandFitId, setSelectedCommandFitId] = useState('');
+  const [ctxMenu, setCtxMenu] = useState<
+    | { kind: 'drone'; x: number; y: number; index: number }
+    | { kind: 'implant'; x: number; y: number; index: number }
+    | { kind: 'implant-empty'; x: number; y: number }
+    | null
+  >(null);
+  const [subMenu, setSubMenu] = useState<
+    | { kind: 'drone-variations' | 'implant-variations' | 'implant-sets'; anchor: AnchorRect }
+    | null
+  >(null);
+  const [implantGradeSub, setImplantGradeSub] = useState<
+    { familyIndex: number; anchor: AnchorRect } | null
+  >(null);
+
+  const closeCtx = () => {
+    setCtxMenu(null);
+    setSubMenu(null);
+    setImplantGradeSub(null);
+  };
+
+  useEffect(() => {
+    const close = () => {
+      setCtxMenu(null);
+      setSubMenu(null);
+      setImplantGradeSub(null);
+    };
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, []);
+
+  const toAnchor = (el: HTMLElement): AnchorRect => {
+    const r = el.getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+  };
 
   const fighters = fit.fighters ?? [];
   const projected = fit.projected ?? [];
@@ -436,6 +528,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                 <table className="additions-table">
                   <thead>
                     <tr>
+                      <th className="col-state">State</th>
                       <th className="col-add-state">Active</th>
                       <th className="col-add-qty">Bay Qty</th>
                       <th>Drone</th>
@@ -451,8 +544,37 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                       const unitVol = info?.volume ?? 0;
                       const totalVol = unitVol * d.quantity;
                       const stackPrice = (getPrice(d.type_id) ?? 0) * d.quantity;
+                      const isActive = d.active_count > 0;
                       return (
-                        <tr key={`drone-${idx}`} className="add-row">
+                        <tr
+                          key={`drone-${idx}`}
+                          className="add-row"
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setSubMenu(null);
+                            setImplantGradeSub(null);
+                            setCtxMenu({
+                              kind: 'drone',
+                              x: Math.max(8, Math.min(e.clientX, window.innerWidth - 230)),
+                              y: Math.max(8, Math.min(e.clientY, window.innerHeight - 190)),
+                              index: idx,
+                            });
+                          }}
+                        >
+                          <td className="col-state">
+                            <button
+                              type="button"
+                              className={`state-btn ${isActive ? 'st-act' : 'st-off'}`}
+                              onClick={() => onToggleDroneStackActive(idx)}
+                              title={
+                                isActive
+                                  ? 'Click to recall this drone stack'
+                                  : 'Click to activate this drone stack'
+                              }
+                            >
+                              {isActive ? 'ACT' : 'OFF'}
+                            </button>
+                          </td>
                           <td className="col-add-state">
                             <div className="drone-stepper">
                               <button
@@ -497,7 +619,9 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                               </button>
                             </div>
                           </td>
-                          <td className="add-name">{info?.name ?? `Drone #${d.type_id}`}</td>
+                          <td className="add-name" title="Right-click for Variations / Duplicate">
+                            {info?.name ?? `Drone #${d.type_id}`}
+                          </td>
                           <td className="col-num mono muted">
                             {info ? `${info.drone_bandwidth * d.active_count} Mbit` : '—'}
                           </td>
@@ -715,55 +839,102 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
 
             {/* IMPLANTS TAB */}
             {activeTab === 'implants' && (
-              fit.implants.length === 0 ? (
-                <div className="additions-empty muted">
-                  No implants fitted. Add implants from Market → Implants &amp; Boosters or sync
-                  your clone via ESI.
-                </div>
-              ) : (
-                <table className="additions-table">
-                  <thead>
-                    <tr>
-                      <th className="col-add-state">State</th>
-                      <th className="col-add-slot">Slot</th>
-                      <th>Implant</th>
-                      <th className="col-act"></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {fit.implants.map((imp, idx) => {
-                      const info = getItemInfo(imp.type_id);
-                      return (
-                        <tr key={`imp-${idx}`} className="add-row">
-                          <td className="col-add-state">
-                            <button
-                              type="button"
-                              className={`state-btn ${imp.active ? 'st-on' : 'st-off'}`}
-                              onClick={() => onToggleImplant(idx)}
+              <div
+                className="additions-tab-stack"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setSubMenu(null);
+                  setImplantGradeSub(null);
+                  setCtxMenu({
+                    kind: 'implant-empty',
+                    x: Math.max(8, Math.min(e.clientX, window.innerWidth - 230)),
+                    y: Math.max(8, Math.min(e.clientY, window.innerHeight - 150)),
+                  });
+                }}
+              >
+                {fit.implants.length === 0 ? (
+                  <div className="additions-empty muted">
+                    No implants fitted. <strong>Right-click here</strong> to quick-add an Implant
+                    Set (Asklepian, Crystal, Amulet, Snake, etc.), add from Market → Implants, or
+                    sync your clone via ESI.
+                  </div>
+                ) : (
+                  <table className="additions-table">
+                    <thead>
+                      <tr>
+                        <th className="col-add-state">State</th>
+                        <th className="col-add-slot">Slot</th>
+                        <th>Implant</th>
+                        <th className="col-num">Price</th>
+                        <th className="col-act"></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {fit.implants.map((imp, idx) => {
+                        const info = getItemInfo(imp.type_id);
+                        const priceVal = getPrice(imp.type_id);
+                        return (
+                          <tr
+                            key={`imp-${idx}`}
+                            className="add-row"
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setSubMenu(null);
+                              setImplantGradeSub(null);
+                              setCtxMenu({
+                                kind: 'implant',
+                                x: Math.max(8, Math.min(e.clientX, window.innerWidth - 230)),
+                                y: Math.max(8, Math.min(e.clientY, window.innerHeight - 210)),
+                                index: idx,
+                              });
+                            }}
+                          >
+                            <td className="col-add-state">
+                              <button
+                                type="button"
+                                className={`state-btn ${imp.active ? 'st-on' : 'st-off'}`}
+                                onClick={() => onToggleImplant(idx)}
+                              >
+                                {imp.active ? 'ON' : 'OFF'}
+                              </button>
+                            </td>
+                            <td className="col-add-slot mono muted">
+                              {info?.implant_slot ? `#${info.implant_slot}` : '—'}
+                            </td>
+                            <td
+                              className="add-name"
+                              title="Right-click for Variations / Add Implant Set"
                             >
-                              {imp.active ? 'ON' : 'OFF'}
-                            </button>
-                          </td>
-                          <td className="col-add-slot mono muted">
-                            {info?.implant_slot ? `#${info.implant_slot}` : '—'}
-                          </td>
-                          <td className="add-name">{info?.name ?? `Implant #${imp.type_id}`}</td>
-                          <td className="col-act">
-                            <button
-                              type="button"
-                              className="icon-btn danger"
-                              onClick={() => onRemoveImplant(idx)}
-                              title="Remove implant"
+                              {info?.name ?? `Implant #${imp.type_id}`}
+                            </td>
+                            <td
+                              className="col-num mono muted"
+                              title={
+                                priceVal
+                                  ? `${Math.round(priceVal).toLocaleString()} ISK`
+                                  : undefined
+                              }
                             >
-                              ×
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )
+                              {formatIsk(priceVal)}
+                            </td>
+                            <td className="col-act">
+                              <button
+                                type="button"
+                                className="icon-btn danger"
+                                onClick={() => onRemoveImplant(idx)}
+                                title="Remove implant"
+                              >
+                                ×
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
             )}
 
             {/* BOOSTERS TAB */}
@@ -1280,6 +1451,333 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
           </div>
         </>
       )}
+
+      {/* Right-click context menus for Drones & Implants */}
+      {(() => {
+        if (!ctxMenu) return null;
+
+        if (ctxMenu.kind === 'drone') {
+          const drone = fit.drones[ctxMenu.index];
+          if (!drone) return null;
+          const info = getItemInfo(drone.type_id);
+          const variants = getMetaVariants(drone.type_id);
+          const varPos =
+            subMenu?.kind === 'drone-variations'
+              ? placeSubmenu(subMenu.anchor, 255, Math.min(340, variants.length * 28 + 34))
+              : null;
+
+          return (
+            <>
+              <div
+                className="context-menu"
+                style={{ left: ctxMenu.x, top: ctxMenu.y }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="ctx-header">{info?.name ?? `Drone #${drone.type_id}`}</div>
+                <div className="ctx-section">
+                  <button
+                    type="button"
+                    className="ctx-item"
+                    onMouseEnter={() => setSubMenu(null)}
+                    onClick={() => {
+                      onToggleDroneStackActive(ctxMenu.index);
+                      closeCtx();
+                    }}
+                  >
+                    <span>
+                      {drone.active_count > 0 ? 'Deactivate Stack' : 'Activate Full Stack'}
+                    </span>
+                  </button>
+                  {variants.length > 1 && (
+                    <button
+                      type="button"
+                      className={`ctx-item ctx-has-sub ${subMenu?.kind === 'drone-variations' ? 'sub-open' : ''}`}
+                      onMouseEnter={(e) =>
+                        setSubMenu({ kind: 'drone-variations', anchor: toAnchor(e.currentTarget) })
+                      }
+                      onClick={(e) =>
+                        setSubMenu({ kind: 'drone-variations', anchor: toAnchor(e.currentTarget) })
+                      }
+                    >
+                      <span>Variations ({variants.length})</span>
+                      <span className="ctx-arrow">▸</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ctx-item"
+                    onMouseEnter={() => setSubMenu(null)}
+                    onClick={() => {
+                      onDuplicateDrone(ctxMenu.index);
+                      closeCtx();
+                    }}
+                  >
+                    <span>Duplicate Stack</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ctx-item danger"
+                    onMouseEnter={() => setSubMenu(null)}
+                    onClick={() => {
+                      onRemoveDrone(ctxMenu.index);
+                      closeCtx();
+                    }}
+                  >
+                    <span>Remove Drone Stack</span>
+                  </button>
+                </div>
+              </div>
+
+              {subMenu?.kind === 'drone-variations' && varPos && (
+                <div
+                  className="context-menu ctx-submenu"
+                  style={{ left: varPos.left, top: varPos.top, width: 255 }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="ctx-label">Variations ({variants.length})</div>
+                  <div className="ctx-variants-list ctx-variants-tall">
+                    {variants.map((v) => (
+                      <button
+                        key={v.type_id}
+                        type="button"
+                        className={`ctx-item ${v.type_id === drone.type_id ? 'current' : ''}`}
+                        onClick={() => {
+                          onSwapDroneVariant(ctxMenu.index, v.type_id);
+                          closeCtx();
+                        }}
+                      >
+                        <span className="ctx-variant-name">{v.name}</span>
+                        <span className={`meta-chip ${metaBadgeClass(v.meta_group_name)}`}>
+                          {v.meta_group_name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        }
+
+        // Implant row or empty Implant area context menu
+        const imp = ctxMenu.kind === 'implant' ? fit.implants[ctxMenu.index] : null;
+        if (ctxMenu.kind === 'implant' && !imp) return null;
+        const impInfo = imp ? getItemInfo(imp.type_id) : null;
+        const impVariants = imp ? getMetaVariants(imp.type_id) : [];
+
+        const impVarPos =
+          subMenu?.kind === 'implant-variations'
+            ? placeSubmenu(subMenu.anchor, 275, Math.min(340, impVariants.length * 28 + 34))
+            : null;
+        const setsPos =
+          subMenu?.kind === 'implant-sets'
+            ? placeSubmenu(subMenu.anchor, 210, Math.min(440, implantSets.length * 26 + 34))
+            : null;
+        const activeFamily =
+          subMenu?.kind === 'implant-sets' && implantGradeSub
+            ? (implantSets[implantGradeSub.familyIndex] ?? null)
+            : null;
+        const gradePos =
+          activeFamily && implantGradeSub
+            ? placeSubmenu(
+                implantGradeSub.anchor,
+                210,
+                Math.min(200, activeFamily.grades.length * 30 + 34),
+              )
+            : null;
+
+        return (
+          <>
+            <div
+              className="context-menu"
+              style={{ left: ctxMenu.x, top: ctxMenu.y }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="ctx-header">
+                {imp ? (impInfo?.name ?? `Implant #${imp.type_id}`) : 'Implants'}
+              </div>
+              <div className="ctx-section">
+                {imp && ctxMenu.kind === 'implant' && (
+                  <button
+                    type="button"
+                    className="ctx-item"
+                    onMouseEnter={() => {
+                      setSubMenu(null);
+                      setImplantGradeSub(null);
+                    }}
+                    onClick={() => {
+                      onToggleImplant(ctxMenu.index);
+                      closeCtx();
+                    }}
+                  >
+                    <span>{imp.active ? 'Disable Implant' : 'Enable Implant'}</span>
+                  </button>
+                )}
+
+                {imp && impVariants.length > 1 && (
+                  <button
+                    type="button"
+                    className={`ctx-item ctx-has-sub ${subMenu?.kind === 'implant-variations' ? 'sub-open' : ''}`}
+                    onMouseEnter={(e) => {
+                      setSubMenu({ kind: 'implant-variations', anchor: toAnchor(e.currentTarget) });
+                      setImplantGradeSub(null);
+                    }}
+                    onClick={(e) => {
+                      setSubMenu({ kind: 'implant-variations', anchor: toAnchor(e.currentTarget) });
+                      setImplantGradeSub(null);
+                    }}
+                  >
+                    <span>Variations ({impVariants.length})</span>
+                    <span className="ctx-arrow">▸</span>
+                  </button>
+                )}
+
+                {implantSets.length > 0 && (
+                  <button
+                    type="button"
+                    className={`ctx-item ctx-has-sub ${subMenu?.kind === 'implant-sets' ? 'sub-open' : ''}`}
+                    onMouseEnter={(e) => {
+                      setSubMenu({ kind: 'implant-sets', anchor: toAnchor(e.currentTarget) });
+                      setImplantGradeSub(null);
+                    }}
+                    onClick={(e) => {
+                      setSubMenu({ kind: 'implant-sets', anchor: toAnchor(e.currentTarget) });
+                    }}
+                  >
+                    <span>Add Implant Set</span>
+                    <span className="ctx-arrow">▸</span>
+                  </button>
+                )}
+
+                {imp && ctxMenu.kind === 'implant' && (
+                  <button
+                    type="button"
+                    className="ctx-item danger"
+                    onMouseEnter={() => {
+                      setSubMenu(null);
+                      setImplantGradeSub(null);
+                    }}
+                    onClick={() => {
+                      onRemoveImplant(ctxMenu.index);
+                      closeCtx();
+                    }}
+                  >
+                    <span>Remove Implant</span>
+                  </button>
+                )}
+
+                {fit.implants.length > 0 && (
+                  <button
+                    type="button"
+                    className="ctx-item danger"
+                    onMouseEnter={() => {
+                      setSubMenu(null);
+                      setImplantGradeSub(null);
+                    }}
+                    onClick={() => {
+                      onClearImplants();
+                      closeCtx();
+                    }}
+                  >
+                    <span>Clear All Implants</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Level-1 Submenu: Implant Variations */}
+            {subMenu?.kind === 'implant-variations' && impVarPos && imp && ctxMenu.kind === 'implant' && (
+              <div
+                className="context-menu ctx-submenu"
+                style={{ left: impVarPos.left, top: impVarPos.top, width: 275 }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="ctx-label">Variations ({impVariants.length})</div>
+                <div className="ctx-variants-list ctx-variants-tall">
+                  {impVariants.map((v) => (
+                    <button
+                      key={v.type_id}
+                      type="button"
+                      className={`ctx-item ${v.type_id === imp.type_id ? 'current' : ''}`}
+                      onClick={() => {
+                        onSwapImplantVariant(ctxMenu.index, v.type_id);
+                        closeCtx();
+                      }}
+                    >
+                      <span className="ctx-variant-name">{v.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Level-1 Submenu: Implant Set Families */}
+            {subMenu?.kind === 'implant-sets' && setsPos && (
+              <div
+                className="context-menu ctx-submenu"
+                style={{ left: setsPos.left, top: setsPos.top, width: 210 }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="ctx-label">Implant Sets ({implantSets.length})</div>
+                <div className="ctx-submenu-scroll">
+                  {implantSets.map((fam, fIdx) => {
+                    const isOpen = implantGradeSub?.familyIndex === fIdx;
+                    return (
+                      <button
+                        key={fam.family}
+                        type="button"
+                        className={`ctx-item ctx-has-sub ${isOpen ? 'sub-open' : ''}`}
+                        onMouseEnter={(e) =>
+                          setImplantGradeSub({ familyIndex: fIdx, anchor: toAnchor(e.currentTarget) })
+                        }
+                        onClick={(e) =>
+                          setImplantGradeSub({ familyIndex: fIdx, anchor: toAnchor(e.currentTarget) })
+                        }
+                      >
+                        <span className="ctx-variant-name">{fam.family}</span>
+                        <span className="ctx-arrow">▸</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Level-2 Submenu: Available Grades for Selected Implant Set Family */}
+            {activeFamily && gradePos && (
+              <div
+                className="context-menu ctx-submenu ctx-submenu-l2"
+                style={{ left: gradePos.left, top: gradePos.top, width: 210 }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="ctx-label">{activeFamily.family}</div>
+                <div className="ctx-submenu-scroll">
+                  {activeFamily.grades.map((g) => (
+                    <button
+                      key={g.grade}
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => {
+                        onApplyImplantSet(
+                          activeFamily.family,
+                          g.grade,
+                          g.implants.map((x) => x.type_id),
+                        );
+                        closeCtx();
+                      }}
+                    >
+                      <span>{g.grade}</span>
+                      <span className="mono muted" style={{ fontSize: 10 }}>
+                        {g.implants.length}×
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
+        );
+      })()}
     </section>
   );
 };

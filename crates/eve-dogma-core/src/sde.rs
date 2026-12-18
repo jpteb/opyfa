@@ -445,6 +445,123 @@ impl SdeBundle {
                 return subs.into_iter().map(|(_, tid)| tid).collect();
             }
         }
+        if rec.category_id == categories::IMPLANT {
+            let name = self.type_name(type_id);
+            let my_slot = self.base_attr(type_id, attrs::IMPLANTNESS);
+
+            // 1. Pirate/grade implant sets: "Low-grade / Mid-grade / High-grade <Family> <Piece>"
+            let grade_suffix = name
+                .strip_prefix("Low-grade ")
+                .or_else(|| name.strip_prefix("Mid-grade "))
+                .or_else(|| name.strip_prefix("High-grade "));
+            if let Some(suffix) = grade_suffix {
+                let grade_rank = |n: &str| -> u8 {
+                    if n.starts_with("Low-grade ") {
+                        0
+                    } else if n.starts_with("Mid-grade ") {
+                        1
+                    } else if n.starts_with("High-grade ") {
+                        2
+                    } else {
+                        3
+                    }
+                };
+                let mut matches: Vec<(u8, String, u32)> = self
+                    .numeric
+                    .types
+                    .values()
+                    .filter(|t| t.published && t.category_id == categories::IMPLANT)
+                    .filter_map(|t| {
+                        let tn = self.type_name(t.type_id);
+                        let ts = tn
+                            .strip_prefix("Low-grade ")
+                            .or_else(|| tn.strip_prefix("Mid-grade "))
+                            .or_else(|| tn.strip_prefix("High-grade "))?;
+                        if ts == suffix {
+                            Some((grade_rank(&tn), tn, t.type_id))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if matches.len() > 1 {
+                    matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                    return matches.into_iter().map(|(_, _, tid)| tid).collect();
+                }
+            }
+
+            // 2. Hardwiring implants ending in code like "SM-703", "SS-905", "HG-1003"
+            if let Some((prefix, code)) = name.rsplit_once(' ') {
+                if let Some((letters, digits)) = code.split_once('-') {
+                    if !letters.is_empty()
+                        && letters.chars().all(|c| c.is_ascii_uppercase())
+                        && digits.len() >= 3
+                        && digits.chars().all(|c| c.is_ascii_digit())
+                    {
+                        let series_prefix = format!("{prefix} {letters}-");
+                        let mut matches: Vec<(u32, String, u32)> = self
+                            .numeric
+                            .types
+                            .values()
+                            .filter(|t| {
+                                t.published
+                                    && t.category_id == categories::IMPLANT
+                                    && self.base_attr(t.type_id, attrs::IMPLANTNESS) == my_slot
+                            })
+                            .filter_map(|t| {
+                                let tn = self.type_name(t.type_id);
+                                let rest = tn.strip_prefix(&series_prefix)?;
+                                let num: u32 = rest.parse().ok()?;
+                                Some((num, tn, t.type_id))
+                            })
+                            .collect();
+                        if matches.len() > 1 {
+                            matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                            return matches.into_iter().map(|(_, _, tid)| tid).collect();
+                        }
+                    }
+                }
+            }
+
+            // 3. Attribute Enhancers (Slots 1-5)
+            const ENHANCER_STEMS: &[&str] = &[
+                "Ocular Filter",
+                "Memory Augmentation",
+                "Neural Boost",
+                "Cybernetic Subprocessor",
+                "Social Adaptation Chip",
+            ];
+            if let Some(&stem) = ENHANCER_STEMS.iter().find(|&&s| name.contains(s)) {
+                let mut matches: Vec<(f64, String, u32)> = self
+                    .numeric
+                    .types
+                    .values()
+                    .filter(|t| {
+                        t.published
+                            && t.category_id == categories::IMPLANT
+                            && self.base_attr(t.type_id, attrs::IMPLANTNESS) == my_slot
+                    })
+                    .filter_map(|t| {
+                        let tn = self.type_name(t.type_id);
+                        if tn.contains(stem) {
+                            let meta = self.base_attr(t.type_id, attrs::META_LEVEL).unwrap_or(0.0);
+                            Some((meta, tn, t.type_id))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if matches.len() > 1 {
+                    matches.sort_by(|a, b| {
+                        a.0.partial_cmp(&b.0)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| a.1.cmp(&b.1))
+                    });
+                    return matches.into_iter().map(|(_, _, tid)| tid).collect();
+                }
+            }
+        }
+
         let parent = rec.variation_parent_type_id.unwrap_or(type_id);
         let mut variants: Vec<(u8, f64, String, u32)> = self
             .numeric

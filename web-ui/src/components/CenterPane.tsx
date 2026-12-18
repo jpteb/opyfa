@@ -21,6 +21,7 @@ export type CenterAdditionsHandlers = Omit<
   | 'onToggleCollapsed'
   | 'onResizeStart'
   | 'getItemInfo'
+  | 'getMetaVariants'
   | 'getGroupedCharges'
   | 'getPrice'
 >;
@@ -1294,6 +1295,12 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                       <div className="rack-header-inner">
                         <span className={`slot-dot slot-${slot.toLowerCase()}`}>{short}</span>
                         <span className="rack-title">{label}</span>
+                        <span
+                          className={`hp-pill mono rack-count ${overSlots ? 'text-danger' : 'muted'}`}
+                          title={`${label}: ${rackMods.length} used / ${totalSlots} total`}
+                        >
+                          {rackMods.length} / {totalSlots}
+                        </span>
                         {slot === 'High' && (
                           <span className="rack-hardpoints mono">
                             {(stats.fitting.turret_hardpoints_total > 0 ||
@@ -1318,9 +1325,6 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                             )}
                           </span>
                         )}
-                        <span className={`mono rack-count ${overSlots ? 'text-danger' : 'muted'}`}>
-                          {rackMods.length} / {totalSlots}
-                        </span>
                       </div>
                     </td>
                   </tr>
@@ -1588,6 +1592,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
         onToggleCollapsed={() => setAdditionsCollapsed((c) => !c)}
         onResizeStart={startResizeAdditions}
         getItemInfo={getItemInfo}
+        getMetaVariants={getMetaVariants}
         getGroupedCharges={getGroupedCharges}
         getPrice={getPrice}
         {...additions}

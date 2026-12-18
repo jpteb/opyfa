@@ -109,11 +109,14 @@ export const RightPane: React.FC<RightPaneProps> = ({
   const cargoPrice = fit
     ? fit.cargo.reduce((acc, c) => acc + (getPrice(c.type_id) ?? 0) * c.quantity, 0)
     : 0;
-  const charPrice = fit
-    ? fit.implants.reduce((acc, i) => acc + (getPrice(i.type_id) ?? 0), 0) +
-      fit.boosters.reduce((acc, b) => acc + (getPrice(b.type_id) ?? 0), 0)
+  const implantsPrice = fit
+    ? fit.implants.reduce((acc, i) => acc + (getPrice(i.type_id) ?? 0), 0)
     : 0;
-  const totalPrice = shipPrice + fittingsPrice + dronesPrice + cargoPrice + charPrice;
+  const boostersPrice = fit
+    ? fit.boosters.reduce((acc, b) => acc + (getPrice(b.type_id) ?? 0), 0)
+    : 0;
+  const totalPrice =
+    shipPrice + fittingsPrice + dronesPrice + cargoPrice + implantsPrice + boostersPrice;
 
   const activePresetLabel =
     DAMAGE_PRESETS.find(
@@ -192,6 +195,12 @@ export const RightPane: React.FC<RightPaneProps> = ({
             <span>Drone DPS</span>
             <span className="mono">{offense.drone_dps.toFixed(1)}</span>
           </div>
+          {(offense.smartbomb_dps ?? 0) > 0 && (
+            <div className="kv-row">
+              <span>Smartbomb DPS</span>
+              <span className="mono">{(offense.smartbomb_dps ?? 0).toFixed(1)}</span>
+            </div>
+          )}
         </div>
         {offense.total_dps > 0 && (
           <div className="dmg-bar" title="Damage type split (EM / Therm / Kin / Exp)">
@@ -422,10 +431,16 @@ export const RightPane: React.FC<RightPaneProps> = ({
                 <span className="mono">{formatIsk(cargoPrice)} ISK</span>
               </div>
             )}
-            {charPrice > 0 && (
+            {(implantsPrice > 0 || (fit && fit.implants.length > 0)) && (
               <div className="kv-row">
-                <span>Character</span>
-                <span className="mono">{formatIsk(charPrice)} ISK</span>
+                <span>Implants</span>
+                <span className="mono">{formatIsk(implantsPrice) || '0'} ISK</span>
+              </div>
+            )}
+            {boostersPrice > 0 && (
+              <div className="kv-row">
+                <span>Boosters</span>
+                <span className="mono">{formatIsk(boostersPrice)} ISK</span>
               </div>
             )}
           </div>

@@ -174,6 +174,16 @@ export interface GroupedCharges {
   groups: ChargeGroup[];
 }
 
+export interface ImplantSetGrade {
+  grade: string;
+  implants: ItemSummary[];
+}
+
+export interface ImplantSetFamily {
+  family: string;
+  grades: ImplantSetGrade[];
+}
+
 export interface ResistanceProfile {
   em: number;
   thermal: number;
@@ -262,10 +272,12 @@ export interface ShipStats {
     turret_dps: number;
     missile_dps: number;
     drone_dps: number;
+    smartbomb_dps?: number;
     total_volley: number;
     turret_volley: number;
     missile_volley: number;
     drone_volley: number;
+    smartbomb_volley?: number;
     em_dps: number;
     thermal_dps: number;
     kinetic_dps: number;

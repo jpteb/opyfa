@@ -350,7 +350,7 @@ impl WasmDogmaEngine {
         to_js(&map)
     }
 
-    /// Return meta variants for a module `type_id` (for right-click variant swapping).
+    /// Return meta variants for a module, drone, subsystem, or implant `type_id`.
     pub fn get_meta_variants(&self, type_id: u32) -> Result<JsValue, JsValue> {
         let variants: Vec<ItemSummaryJs> = self
             .engine
@@ -360,6 +360,116 @@ impl WasmDogmaEngine {
             .map(|tid| self.summarize_type(tid))
             .collect();
         to_js(&variants)
+    }
+
+    /// Return all published EVE Implant Sets grouped by family (Amulet, Ascendancy, Asklepian,
+    /// Crystal, Genolution, etc.) and containing only the grades that actually exist in this SDE
+    /// (ordered Low-grade -> Mid-grade -> High-grade).
+    pub fn get_implant_sets(&self) -> Result<JsValue, JsValue> {
+        #[derive(Serialize)]
+        struct ImplantSetGradeJs {
+            grade: String,
+            implants: Vec<ItemSummaryJs>,
+        }
+        #[derive(Serialize)]
+        struct ImplantSetFamilyJs {
+            family: String,
+            grades: Vec<ImplantSetGradeJs>,
+        }
+
+        const PIECES: &[&str] = &["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Omega"];
+        let sde = self.engine.sde();
+        // family -> grade -> Vec<(slot, type_id)>
+        let mut grouped: BTreeMap<String, BTreeMap<&'static str, Vec<(u32, u32)>>> = BTreeMap::new();
+
+        for t in sde.numeric.types.values() {
+            if !t.published || t.category_id != categories::IMPLANT {
+                continue;
+            }
+            let name = sde.type_name(t.type_id);
+            let slot = sde
+                .base_attr(t.type_id, attrs::IMPLANTNESS)
+                .map(|v| v.round() as u32)
+                .unwrap_or(0);
+            if slot == 0 || slot > 10 {
+                continue;
+            }
+
+            if name.starts_with("Genolution Core Augmentation CA-") {
+                grouped
+                    .entry("Genolution".to_string())
+                    .or_default()
+                    .entry("Core (CA-1..4)")
+                    .or_default()
+                    .push((slot, t.type_id));
+                continue;
+            }
+
+            let (grade, rest) = if let Some(r) = name.strip_prefix("Low-grade ") {
+                ("Low-grade", r)
+            } else if let Some(r) = name.strip_prefix("Mid-grade ") {
+                ("Mid-grade", r)
+            } else if let Some(r) = name.strip_prefix("High-grade ") {
+                ("High-grade", r)
+            } else {
+                continue;
+            };
+
+            if let Some((family, piece)) = rest.rsplit_once(' ') {
+                if !family.is_empty() && PIECES.contains(&piece) {
+                    grouped
+                        .entry(family.to_string())
+                        .or_default()
+                        .entry(grade)
+                        .or_default()
+                        .push((slot, t.type_id));
+                }
+            }
+        }
+
+        let grade_order = |g: &str| -> u8 {
+            match g {
+                "Low-grade" => 0,
+                "Mid-grade" => 1,
+                "High-grade" => 2,
+                _ => 3,
+            }
+        };
+
+        let mut families: Vec<ImplantSetFamilyJs> = grouped
+            .into_iter()
+            .filter_map(|(family, grade_map)| {
+                let mut grades: Vec<(u8, ImplantSetGradeJs)> = grade_map
+                    .into_iter()
+                    .filter(|(_, items)| items.len() >= 4)
+                    .map(|(grade, mut items)| {
+                        items.sort_by_key(|&(slot, tid)| (slot, tid));
+                        let implants = items
+                            .into_iter()
+                            .map(|(_, tid)| self.summarize_type(tid))
+                            .collect();
+                        (
+                            grade_order(grade),
+                            ImplantSetGradeJs {
+                                grade: grade.to_string(),
+                                implants,
+                            },
+                        )
+                    })
+                    .collect();
+                if grades.is_empty() {
+                    return None;
+                }
+                grades.sort_by_key(|(ord, _)| *ord);
+                Some(ImplantSetFamilyJs {
+                    family,
+                    grades: grades.into_iter().map(|(_, g)| g).collect(),
+                })
+            })
+            .collect();
+
+        families.sort_by(|a, b| a.family.cmp(&b.family));
+        to_js(&families)
     }
 
     /// Return compatible charges for a module `type_id`.

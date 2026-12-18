@@ -1615,6 +1615,23 @@ impl DogmaEngine {
                     offense.missile_dps += mod_dps;
                     offense.missile_volley += mod_volley;
                 }
+            } else if m.state.is_active_or_higher() && !is_turret && !is_launcher && cycle_time_s > 0.0 {
+                // Smartbombs (group 72) and other direct-damage modules (e.g. Doomsdays / Lances)
+                let em = node.attr(&self.sde, attrs::EM_DAMAGE).max(0.0);
+                let therm = node.attr(&self.sde, attrs::THERMAL_DAMAGE).max(0.0);
+                let kin = node.attr(&self.sde, attrs::KINETIC_DAMAGE).max(0.0);
+                let exp = node.attr(&self.sde, attrs::EXPLOSIVE_DAMAGE).max(0.0);
+                let raw_volley = em + therm + kin + exp;
+                if raw_volley > 0.0 {
+                    mod_volley = raw_volley;
+                    mod_dps = raw_volley / cycle_time_s;
+                    offense.smartbomb_dps += mod_dps;
+                    offense.smartbomb_volley += mod_volley;
+                    offense.em_dps += em / cycle_time_s;
+                    offense.thermal_dps += therm / cycle_time_s;
+                    offense.kinetic_dps += kin / cycle_time_s;
+                    offense.explosive_dps += exp / cycle_time_s;
+                }
             }
 
             // Active repair / shield boost
@@ -2113,8 +2130,12 @@ impl DogmaEngine {
             }
         }
 
-        offense.total_dps = offense.turret_dps + offense.missile_dps + offense.drone_dps;
-        offense.total_volley = offense.turret_volley + offense.missile_volley + offense.drone_volley;
+        offense.total_dps =
+            offense.turret_dps + offense.missile_dps + offense.drone_dps + offense.smartbomb_dps;
+        offense.total_volley = offense.turret_volley
+            + offense.missile_volley
+            + offense.drone_volley
+            + offense.smartbomb_volley;
 
         // --- Defense ---
         let profile = fit.damage_profile.normalized();

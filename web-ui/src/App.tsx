@@ -36,6 +36,7 @@ import type {
   FitLibrary,
   FitState,
   GroupedCharges,
+  ImplantSetFamily,
   ItemSummary,
   MarketGroupNode,
   ModuleState,
@@ -481,6 +482,11 @@ export function App() {
     },
     [engine],
   );
+
+  const implantSets = useMemo<ImplantSetFamily[]>(() => {
+    if (!engine) return [];
+    return engine.get_implant_sets() as ImplantSetFamily[];
+  }, [engine]);
 
   // Local ESI actions (Phase 3)
   const handleEsiSyncSkills = useCallback(async () => {
@@ -1639,8 +1645,44 @@ export function App() {
               activeTab: additionsTab,
               onChangeTab: setAdditionsTab,
               libraryFits: library.fits,
+              implantSets,
               getShipName,
               onOpenFitInTab: openFitInTab,
+              onToggleDroneStackActive: (idx) => {
+                const maxActive = stats?.drones.max_active_drones ?? 5;
+                updateActiveFit((fit) => {
+                  const target = fit.drones[idx];
+                  if (!target) return fit;
+                  if (target.active_count > 0) {
+                    return {
+                      ...fit,
+                      drones: fit.drones.map((d, i) => (i === idx ? { ...d, active_count: 0 } : d)),
+                    };
+                  }
+                  const otherActive = fit.drones.reduce(
+                    (acc, d, i) => (i === idx ? acc : acc + d.active_count),
+                    0,
+                  );
+                  const remaining = Math.max(0, maxActive - otherActive);
+                  if (remaining > 0) {
+                    const nextAct = Math.min(target.quantity, remaining);
+                    return {
+                      ...fit,
+                      drones: fit.drones.map((d, i) =>
+                        i === idx ? { ...d, active_count: nextAct } : d,
+                      ),
+                    };
+                  }
+                  // Flight is full with another stack — swap to this stack in one click
+                  const nextAct = Math.min(target.quantity, maxActive);
+                  return {
+                    ...fit,
+                    drones: fit.drones.map((d, i) =>
+                      i === idx ? { ...d, active_count: nextAct } : { ...d, active_count: 0 },
+                    ),
+                  };
+                });
+              },
               onUpdateDroneActive: (idx, diff) =>
                 updateActiveFit((fit) => ({
                   ...fit,
@@ -1669,6 +1711,19 @@ export function App() {
                     })
                     .filter((d): d is NonNullable<typeof d> => d !== null),
                 })),
+              onSwapDroneVariant: (idx, newTypeId) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  drones: fit.drones.map((d, i) => (i === idx ? { ...d, type_id: newTypeId } : d)),
+                })),
+              onDuplicateDrone: (idx) =>
+                updateActiveFit((fit) => {
+                  const src = fit.drones[idx];
+                  if (!src) return fit;
+                  const next = [...fit.drones];
+                  next.splice(idx + 1, 0, { ...src, active_count: 0 });
+                  return { ...fit, drones: next };
+                }),
               onRemoveDrone: (idx) =>
                 updateActiveFit((fit) => ({
                   ...fit,
@@ -1724,6 +1779,39 @@ export function App() {
                   implants: fit.implants.map((imp, i) =>
                     i === idx ? { ...imp, active: !imp.active } : imp,
                   ),
+                })),
+              onSwapImplantVariant: (idx, newTypeId) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  implants: fit.implants.map((imp, i) =>
+                    i === idx ? { ...imp, type_id: newTypeId } : imp,
+                  ),
+                })),
+              onApplyImplantSet: (family, grade, implantTypeIds) => {
+                const newSlots = new Set<number>();
+                for (const tid of implantTypeIds) {
+                  const slot = getItemInfo(tid)?.implant_slot;
+                  if (slot != null) newSlots.add(slot);
+                }
+                updateActiveFit((fit) => {
+                  const kept = fit.implants.filter((imp) => {
+                    const slot = getItemInfo(imp.type_id)?.implant_slot;
+                    return slot == null || !newSlots.has(slot);
+                  });
+                  const added = implantTypeIds.map((type_id) => ({ type_id, active: true }));
+                  const combined = [...kept, ...added].sort((a, b) => {
+                    const sa = getItemInfo(a.type_id)?.implant_slot ?? 99;
+                    const sb = getItemInfo(b.type_id)?.implant_slot ?? 99;
+                    return sa - sb;
+                  });
+                  return { ...fit, implants: combined };
+                });
+                showToast(`Plugged in ${grade} ${family} set (${implantTypeIds.length} implants)`);
+              },
+              onClearImplants: () =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  implants: [],
                 })),
               onRemoveImplant: (idx) =>
                 updateActiveFit((fit) => ({
