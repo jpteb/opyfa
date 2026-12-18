@@ -844,6 +844,344 @@ fn verify_naga_navy_issue_torpedo_dps_matches_pyfa() {
     );
 }
 
+#[test]
+fn verify_naglfar_siege_and_gyrostabilizer_per_op_stacking() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web-ui/public/sde/sde-3857798.bin.zst");
+    if !path.exists() {
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let sde = SdeBundle::from_zstd_bytes(&bytes).unwrap();
+    let name_idx = sde.build_name_index();
+    let engine = DogmaEngine::new(sde);
+
+    let mk = |tid: u32, slot: SlotType, state: ModuleState, cid: Option<u32>| FittedModule {
+        type_id: tid,
+        slot,
+        state,
+        charge_type_id: cid,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    };
+
+    // [Naglfar, [REKTD] Delve Gank]
+    // Siege Module II uses PostPercent (+840% turret dmg), while Gyrostabilizer II uses PostMul (x1.10).
+    // Per CCP's Dogma engine, PostPercent and PostMul have independent stacking penalty buckets.
+    let mut nag = FitState::new(name_idx["naglfar"], "[REKTD] Delve Gank");
+    nag.modules = vec![
+        mk(name_idx["damage control ii"], SlotType::Low, ModuleState::Online, None),
+        mk(name_idx["gyrostabilizer ii"], SlotType::Low, ModuleState::Online, None),
+        mk(name_idx["gyrostabilizer ii"], SlotType::Low, ModuleState::Online, None),
+        mk(name_idx["gyrostabilizer ii"], SlotType::Low, ModuleState::Online, None),
+        mk(name_idx["tracking enhancer ii"], SlotType::Low, ModuleState::Online, None),
+        mk(
+            name_idx["hexa 2500mm repeating cannon ii"],
+            SlotType::High,
+            ModuleState::Active,
+            Some(name_idx["hail xl"]),
+        ),
+        mk(name_idx["siege module ii"], SlotType::High, ModuleState::Active, None),
+        mk(
+            name_idx["hexa 2500mm repeating cannon ii"],
+            SlotType::High,
+            ModuleState::Active,
+            Some(name_idx["hail xl"]),
+        ),
+        mk(
+            name_idx["hexa 2500mm repeating cannon ii"],
+            SlotType::High,
+            ModuleState::Active,
+            Some(name_idx["hail xl"]),
+        ),
+    ];
+    nag.implants = vec![
+        eve_dogma_core::FittedAugmentation {
+            type_id: name_idx["zainou 'gnome' shield management sm-703"],
+            active: true,
+        },
+        eve_dogma_core::FittedAugmentation {
+            type_id: name_idx["eifyr and co. 'gunslinger' surgical strike ss-903"],
+            active: true,
+        },
+    ];
+    nag.boosters = vec![eve_dogma_core::FittedAugmentation {
+        type_id: name_idx["agency 'pyrolancea' db7 dose iii"],
+        active: true,
+    }];
+
+    let stats = engine.calculate(&nag);
+    assert!(
+        (stats.offense.total_volley - 49_917.54).abs() < 2.0,
+        "Naglfar volley should match Pyfa (~49,918), got {:.2}",
+        stats.offense.total_volley
+    );
+    assert!(
+        (stats.offense.total_dps - 15_112.51).abs() < 2.0,
+        "Naglfar DPS should match exact Pyfa All-V (~15,113), got {:.2}",
+        stats.offense.total_dps
+    );
+}
+
+#[test]
+fn verify_all_weapon_damage_mods_and_skills_live_sde() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web-ui/public/sde/sde-3857798.bin.zst");
+    if !path.exists() {
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let sde = SdeBundle::from_zstd_bytes(&bytes).unwrap();
+    let name_idx = sde.build_name_index();
+    let engine = DogmaEngine::new(sde);
+
+    let mk = |tid: u32, slot: SlotType, state: ModuleState, cid: Option<u32>| FittedModule {
+        type_id: tid,
+        slot,
+        state,
+        charge_type_id: cid,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    };
+
+    // Turrets: Gyro II (Projectile), MagStab II (Hybrid), Heat Sink II (Energy), Vorton Tuning II
+    // Each T2 mod gives x1.10 dmg and x0.895 ROF => 3x stacked ratio = 1.65293
+    let turret_cases = [
+        ("hurricane", "425mm autocannon ii", "hail m", "gyrostabilizer ii", 1.6529),
+        ("megathron", "neutron blaster cannon ii", "void l", "magnetic field stabilizer ii", 1.6529),
+        ("apocalypse", "mega pulse laser ii", "conflagration l", "heat sink ii", 1.6529),
+        ("vedmak", "heavy entropic disintegrator ii", "occult m", "entropic radiation sink ii", 1.5700),
+    ];
+    for (ship, gun, ammo, dmg_mod, expected_3x_ratio) in turret_cases {
+        let mut fit = FitState::new(name_idx[ship], ship);
+        fit.modules = vec![mk(name_idx[gun], SlotType::High, ModuleState::Active, Some(name_idx[ammo]))];
+        let base = engine.calculate(&fit);
+        assert!(base.offense.total_dps > 10.0, "{} base DPS missing", ship);
+        for _ in 0..3 {
+            fit.modules.push(mk(name_idx[dmg_mod], SlotType::Low, ModuleState::Online, None));
+        }
+        let boosted = engine.calculate(&fit);
+        let ratio = boosted.offense.total_dps / base.offense.total_dps;
+        assert!(
+            (ratio - expected_3x_ratio).abs() < 0.005,
+            "{} + 3x {} DPS ratio expected ~{:.4}, got {:.4}",
+            ship, dmg_mod, expected_3x_ratio, ratio
+        );
+    }
+
+    // Drones: Vexor + 5x Hammerhead II + 3x Drone Damage Amplifier II (+20.5% stacked 3x => x1.5858)
+    let mut vex = FitState::new(626, "Vexor DDA");
+    vex.drones = vec![eve_dogma_core::FittedDrone {
+        type_id: 2185, // Hammerhead II
+        quantity: 5,
+        active_count: 5,
+    }];
+    let d0 = engine.calculate(&vex);
+    for _ in 0..3 {
+        vex.modules.push(mk(
+            name_idx["drone damage amplifier ii"],
+            SlotType::Low,
+            ModuleState::Online,
+            None,
+        ));
+    }
+    let d3 = engine.calculate(&vex);
+    assert!(
+        (d3.offense.drone_dps / d0.offense.drone_dps - 1.5858).abs() < 0.005,
+        "3x DDA II ratio expected ~1.5858, got {:.4}",
+        d3.offense.drone_dps / d0.offense.drone_dps
+    );
+}
+
+#[test]
+fn verify_shield_amplifiers_hardeners_and_damage_control_stacking() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web-ui/public/sde/sde-3857798.bin.zst");
+    if !path.exists() {
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let sde = SdeBundle::from_zstd_bytes(&bytes).unwrap();
+    let name_idx = sde.build_name_index();
+    let engine = DogmaEngine::new(sde);
+
+    let mk = |tid: u32, slot: SlotType, state: ModuleState| FittedModule {
+        type_id: tid,
+        slot,
+        state,
+        charge_type_id: None,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    };
+
+    // Naga Navy Issue base shield resists: EM 0%, TH 20%, KI 40%, EX 50%
+    // With EM Shield Amp II (-37.5% * 1.25 from EM Shield Comp V = -46.875%)
+    // + Therm Shield Amp II (-46.875%) + 2x Multispectrum Shield Hardener II (-32.5% each):
+    // All four are PostPercent and stacking-penalize together!
+    let mut nni = FitState::new(95630, "Shield Tank");
+    nni.modules = vec![
+        mk(name_idx["multispectrum shield hardener ii"], SlotType::Mid, ModuleState::Active),
+        mk(name_idx["multispectrum shield hardener ii"], SlotType::Mid, ModuleState::Active),
+        mk(name_idx["em shield amplifier ii"], SlotType::Mid, ModuleState::Online),
+        mk(name_idx["thermal shield amplifier ii"], SlotType::Mid, ModuleState::Online),
+    ];
+    let tank = engine.calculate(&nni);
+    assert!((tank.defense.shield.resists.em - 0.6895).abs() < 0.001);
+    assert!((tank.defense.shield.resists.thermal - 0.7516).abs() < 0.001);
+    assert!((tank.defense.shield.resists.kinetic - 0.7094).abs() < 0.001);
+    assert!((tank.defense.shield.resists.explosive - 0.7578).abs() < 0.001);
+
+    // Adding Damage Control II (PreMul 0.875 on shield, 0.40 on hull) must NOT stacking-penalize
+    // against PostPercent hardeners/amplifiers: resonance *= 0.875 cleanly.
+    nni.modules.push(mk(name_idx["damage control ii"], SlotType::Low, ModuleState::Online));
+    let with_dc = engine.calculate(&nni);
+    let expected_em = 1.0 - (1.0 - tank.defense.shield.resists.em) * 0.875;
+    assert!(
+        (with_dc.defense.shield.resists.em - expected_em).abs() < 1e-4,
+        "DC II (PreMul) must not stacking-penalize against PostPercent shield hardeners/amps: got {:.4}, expected {:.4}",
+        with_dc.defense.shield.resists.em, expected_em
+    );
+}
+
+#[test]
+fn verify_pirate_implant_sets_scale_properly() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web-ui/public/sde/sde-3857798.bin.zst");
+    if !path.exists() {
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let sde = SdeBundle::from_zstd_bytes(&bytes).unwrap();
+    let name_idx = sde.build_name_index();
+    let engine = DogmaEngine::new(sde);
+
+    let make_set = |prefix: &str| -> Vec<eve_dogma_core::FittedAugmentation> {
+        ["alpha", "beta", "gamma", "delta", "epsilon", "omega"]
+            .iter()
+            .map(|grade| {
+                let key = format!("{} {}", prefix, grade);
+                eve_dogma_core::FittedAugmentation {
+                    type_id: name_idx[&key],
+                    active: true,
+                }
+            })
+            .collect()
+    };
+
+    // High-grade Snake 1-6: +24.71% max velocity (1.15^5 * 3.0 multiplier on Alpha..Epsilon)
+    let mut rif = FitState::new(587, "Snake Rifter");
+    let r0 = engine.calculate(&rif);
+    rif.implants = make_set("high-grade snake");
+    let r_snake = engine.calculate(&rif);
+    let vel_ratio = r_snake.navigation.max_velocity_ms / r0.navigation.max_velocity_ms;
+    assert!(
+        (vel_ratio - 1.2471).abs() < 0.002,
+        "HG Snake 1-6 should boost velocity by ~+24.71% (x1.2471), got x{:.4}",
+        vel_ratio
+    );
+
+    // High-grade Amulet 1-6: +53.64% armor HP (1.15^5 * 1.5 multiplier on 1,2,3,4,5%)
+    let mut amu = FitState::new(587, "Amulet Rifter");
+    let a0 = engine.calculate(&amu);
+    amu.implants = make_set("high-grade amulet");
+    let a_amu = engine.calculate(&amu);
+    let armor_ratio = a_amu.defense.armor.hp / a0.defense.armor.hp;
+    assert!(
+        (armor_ratio - 1.5364).abs() < 0.002,
+        "HG Amulet 1-6 should boost armor HP by ~+53.64% (x1.5364), got x{:.4}",
+        armor_ratio
+    );
+
+    // High-grade Crystal 1-6: +53.64% shield boost amount on shield boosters
+    let mut cry = FitState::new(626, "Crystal Vexor");
+    cry.modules.push(FittedModule {
+        type_id: name_idx["medium shield booster ii"],
+        slot: SlotType::Mid,
+        state: ModuleState::Active,
+        charge_type_id: None,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    });
+    let c0 = engine.calculate(&cry);
+    cry.implants = make_set("high-grade crystal");
+    let c_cry = engine.calculate(&cry);
+    let boost_ratio = c_cry.defense.shield_boost_hps / c0.defense.shield_boost_hps;
+    assert!(
+        (boost_ratio - 1.5364).abs() < 0.002,
+        "HG Crystal 1-6 should boost shield booster by ~+53.64% (x1.5364), got x{:.4}",
+        boost_ratio
+    );
+}
+
+#[test]
+fn verify_ancillary_armor_repairer_and_shield_booster_mechanics() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web-ui/public/sde/sde-3857798.bin.zst");
+    if !path.exists() {
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let sde = SdeBundle::from_zstd_bytes(&bytes).unwrap();
+    let name_idx = sde.build_name_index();
+    let engine = DogmaEngine::new(sde);
+
+    let mk = |tid: u32, slot: SlotType, cid: Option<u32>| FittedModule {
+        type_id: tid,
+        slot,
+        state: ModuleState::Active,
+        charge_type_id: cid,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    };
+
+    // Ancillary Armor Repairer: 3x repair amount when loaded with Nanite Repair Paste
+    let mut aar = FitState::new(626, "AAR");
+    aar.modules = vec![mk(name_idx["medium ancillary armor repairer"], SlotType::Low, None)];
+    let empty_aar = engine.calculate(&aar);
+    aar.modules[0].charge_type_id = Some(name_idx["nanite repair paste"]);
+    let paste_aar = engine.calculate(&aar);
+    assert!(
+        (paste_aar.defense.armor_repair_hps / empty_aar.defense.armor_repair_hps - 3.0).abs() < 1e-4,
+        "Loaded AAR must repair 3x unloaded: empty={:.2}, paste={:.2}",
+        empty_aar.defense.armor_repair_hps,
+        paste_aar.defense.armor_repair_hps
+    );
+
+    // Ancillary Shield Booster: 0 GJ/s cap drain (and NOT positive cap injection!) when loaded with Cap Boosters
+    let mut asb = FitState::new(626, "ASB");
+    asb.modules = vec![mk(name_idx["large ancillary shield booster"], SlotType::Mid, None)];
+    let empty_asb = engine.calculate(&asb);
+    assert!(empty_asb.capacitor.total_drain_gjs > 10.0);
+    asb.modules[0].charge_type_id = Some(name_idx["navy cap booster 150"]);
+    let loaded_asb = engine.calculate(&asb);
+    assert!(
+        loaded_asb.capacitor.total_drain_gjs.abs() < 1e-6,
+        "Loaded ASB must consume 0 ship capacitor, got {:.2} GJ/s",
+        loaded_asb.capacitor.total_drain_gjs
+    );
+    assert!(
+        loaded_asb.module_stats[0].cap_rate_gjs.abs() < 1e-6,
+        "Loaded ASB must not report bogus positive cap injection, got {:.2} GJ/s",
+        loaded_asb.module_stats[0].cap_rate_gjs
+    );
+    assert!(
+        loaded_asb.module_stats[0].misc_info.ends_with("HP/s"),
+        "Loaded ASB Misc column should show shield boost HP/s, got {:?}",
+        loaded_asb.module_stats[0].misc_info
+    );
+}
+
+
 
 
 

@@ -251,7 +251,7 @@ impl DogmaEngine {
             );
         }
 
-        for _pass in 0..3 {
+        for _pass in 0..4 {
             let pending = self.collect_modifiers(&nodes);
             for node in nodes.values_mut() {
                 node.reset_to_base();
@@ -657,11 +657,12 @@ impl DogmaEngine {
             }
         }
 
-        // 2. Multi-pass Dogma modifier solver (3 passes):
+        // 2. Multi-pass Dogma modifier solver (4 passes):
         // Pass 1 resolves skill self-scaling (`attr *= skillLevel` in real CCP SDE) & item modifiers;
-        // Pass 2 resolves skill/implant/booster/hull/charge modifiers onto modules;
-        // Pass 3 resolves final module/rig/subsystem/skill modifiers onto Ship & items.
-        for _pass in 0..3 {
+        // Pass 2 resolves pirate implant set multipliers & skill/booster/hull/charge modifiers;
+        // Pass 3 resolves module/rig/implant/subsystem modifiers onto Ship & modules;
+        // Pass 4 ensures deep chains (Skill -> Implant -> Module -> Ship) fully converge.
+        for _pass in 0..4 {
             let pending = self.collect_modifiers(&nodes);
             for node in nodes.values_mut() {
                 node.reset_to_base();
@@ -710,10 +711,14 @@ impl DogmaEngine {
             attrs::REQUIRED_SKILL_1,
             attrs::REQUIRED_SKILL_2,
             attrs::REQUIRED_SKILL_3,
+            attrs::REQUIRED_SKILL_4,
+            attrs::REQUIRED_SKILL_5,
+            attrs::REQUIRED_SKILL_6,
         ] {
             if let Some(&sid) = base_attrs.get(&skill_attr) {
-                if sid > 0.0 {
-                    required_skills.push(sid as u32);
+                let sid_u32 = sid as u32;
+                if sid_u32 > 0 && !required_skills.contains(&sid_u32) {
+                    required_skills.push(sid_u32);
                 }
             }
         }
@@ -1322,7 +1327,15 @@ impl DogmaEngine {
                     .collect(),
                 ModifierDomain::Char => nodes
                     .values()
-                    .filter(|n| matches!(n.id, NodeId::Ship | NodeId::Drone(_)))
+                    .filter(|n| {
+                        matches!(
+                            n.id,
+                            NodeId::Ship
+                                | NodeId::Drone(_)
+                                | NodeId::Implant(_)
+                                | NodeId::Booster(_)
+                        )
+                    })
                     .map(|n| n.id)
                     .collect(),
                 _ => Vec::new(),
@@ -1343,7 +1356,13 @@ impl DogmaEngine {
                     ModifierDomain::Char => nodes
                         .values()
                         .filter(|n| {
-                            matches!(n.id, NodeId::Ship | NodeId::Drone(_)) && n.group_id == gid
+                            matches!(
+                                n.id,
+                                NodeId::Ship
+                                    | NodeId::Drone(_)
+                                    | NodeId::Implant(_)
+                                    | NodeId::Booster(_)
+                            ) && n.group_id == gid
                         })
                         .map(|n| n.id)
                         .collect(),
@@ -1366,8 +1385,13 @@ impl DogmaEngine {
                     ModifierDomain::Char => nodes
                         .values()
                         .filter(|n| {
-                            matches!(n.id, NodeId::Ship | NodeId::Drone(_))
-                                && n.required_skills.contains(&sid)
+                            matches!(
+                                n.id,
+                                NodeId::Ship
+                                    | NodeId::Drone(_)
+                                    | NodeId::Implant(_)
+                                    | NodeId::Booster(_)
+                            ) && n.required_skills.contains(&sid)
                         })
                         .map(|n| n.id)
                         .collect(),
@@ -1387,6 +1411,8 @@ impl DogmaEngine {
                                 | NodeId::Module(_)
                                 | NodeId::Charge(_)
                                 | NodeId::Drone(_)
+                                | NodeId::Implant(_)
+                                | NodeId::Booster(_)
                         ) && n.required_skills.contains(&sid)
                     })
                     .map(|n| n.id)
@@ -1407,15 +1433,17 @@ impl DogmaEngine {
                 continue;
             };
             let mut val = node.attr(&self.sde, attr_id);
-            let stackable = self
-                .sde
-                .numeric
-                .dogma_attributes
-                .get(&attr_id)
-                .map(|a| a.stackable)
-                .unwrap_or(true);
+            let attr_meta = self.sde.numeric.dogma_attributes.get(&attr_id);
+            let stackable = attr_meta.map(|a| a.stackable).unwrap_or(true);
+            let high_is_good = attr_meta.map(|a| a.high_is_good).unwrap_or(true);
 
-            let apply_mul_factors = |val: &mut f64, items: Vec<(f64, bool)>| {
+            // In CCP's Dogma engine (and eos/Pyfa), each multiplicative operator
+            // (`PreMul`, `PreDiv`, `PostMul`, `PostDiv`, `PostPercent`) has its own
+            // independent stacking penalty bucket. Thus Siege (`PostPercent`) does not
+            // penalize Gyrostabilizers (`PostMul`), Bastion ROF (`PostPercent`) does not
+            // penalize Heat Sinks (`PostMul`), and Damage Control (`PreMul`) does not
+            // penalize Hardeners/Shield Amplifiers/Membranes/Rigs (`PostPercent`).
+            let apply_mul_bucket = |val: &mut f64, items: Vec<(f64, bool)>| {
                 let mut exempt_factors = Vec::new();
                 let mut penalized_pos = Vec::new(); // factor > 1.0
                 let mut penalized_neg = Vec::new(); // factor < 1.0
@@ -1454,27 +1482,42 @@ impl DogmaEngine {
                 }
             };
 
-            // Strict EVE operation order:
-            // 1. PreAssign
-            for m in mods.iter().filter(|m| m.op == ModifierOp::PreAssign) {
-                val = m.value;
-            }
-            // 2-3. PreMul / PreDiv (with EVE stacking penalty if !stackable, e.g. BCS missileDamageMultiplier)
-            let pre_factors: Vec<(f64, bool)> = mods
-                .iter()
-                .filter_map(|m| match m.op {
-                    ModifierOp::PreMul => Some((m.value, m.stacking_exempt)),
-                    ModifierOp::PreDiv => {
-                        if m.value.abs() > 1e-12 {
-                            Some((1.0 / m.value, m.stacking_exempt))
-                        } else {
-                            None
+            let pick_assign = |op: ModifierOp| -> Option<f64> {
+                let mut best: Option<f64> = None;
+                for m in mods.iter().filter(|m| m.op == op) {
+                    best = Some(match best {
+                        None => m.value,
+                        Some(cur) => {
+                            if high_is_good {
+                                cur.max(m.value)
+                            } else {
+                                cur.min(m.value)
+                            }
                         }
-                    }
-                    _ => None,
-                })
+                    });
+                }
+                best
+            };
+
+            // Strict EVE Dogma operation order with independent per-operator stacking buckets:
+            // 1. PreAssign
+            if let Some(v) = pick_assign(ModifierOp::PreAssign) {
+                val = v;
+            }
+            // 2. PreMul
+            let pre_mul: Vec<(f64, bool)> = mods
+                .iter()
+                .filter(|m| m.op == ModifierOp::PreMul)
+                .map(|m| (m.value, m.stacking_exempt))
                 .collect();
-            apply_mul_factors(&mut val, pre_factors);
+            apply_mul_bucket(&mut val, pre_mul);
+            // 3. PreDiv
+            let pre_div: Vec<(f64, bool)> = mods
+                .iter()
+                .filter(|m| m.op == ModifierOp::PreDiv && m.value.abs() > 1e-12)
+                .map(|m| (1.0 / m.value, m.stacking_exempt))
+                .collect();
+            apply_mul_bucket(&mut val, pre_div);
             // 4. ModAdd
             for m in mods.iter().filter(|m| m.op == ModifierOp::ModAdd) {
                 val += m.value;
@@ -1483,32 +1526,30 @@ impl DogmaEngine {
             for m in mods.iter().filter(|m| m.op == ModifierOp::ModSub) {
                 val -= m.value;
             }
-
-            // 6. PostMul / PostDiv / PostPercent (with EVE stacking penalty if !stackable)
-            let post_factors: Vec<(f64, bool)> = mods
+            // 6. PostMul
+            let post_mul: Vec<(f64, bool)> = mods
                 .iter()
-                .filter(|m| m.op.is_stacking_candidate())
-                .map(|m| {
-                    let factor = match m.op {
-                        ModifierOp::PostMul => m.value,
-                        ModifierOp::PostDiv => {
-                            if m.value.abs() > 1e-12 {
-                                1.0 / m.value
-                            } else {
-                                1.0
-                            }
-                        }
-                        ModifierOp::PostPercent => 1.0 + m.value / 100.0,
-                        _ => 1.0,
-                    };
-                    (factor, m.stacking_exempt)
-                })
+                .filter(|m| m.op == ModifierOp::PostMul)
+                .map(|m| (m.value, m.stacking_exempt))
                 .collect();
-            apply_mul_factors(&mut val, post_factors);
-
-            // 7. PostAssign
-            for m in mods.iter().filter(|m| m.op == ModifierOp::PostAssign) {
-                val = m.value;
+            apply_mul_bucket(&mut val, post_mul);
+            // 7. PostDiv
+            let post_div: Vec<(f64, bool)> = mods
+                .iter()
+                .filter(|m| m.op == ModifierOp::PostDiv && m.value.abs() > 1e-12)
+                .map(|m| (1.0 / m.value, m.stacking_exempt))
+                .collect();
+            apply_mul_bucket(&mut val, post_div);
+            // 8. PostPercent
+            let post_percent: Vec<(f64, bool)> = mods
+                .iter()
+                .filter(|m| m.op == ModifierOp::PostPercent)
+                .map(|m| (1.0 + m.value / 100.0, m.stacking_exempt))
+                .collect();
+            apply_mul_bucket(&mut val, post_percent);
+            // 9. PostAssign
+            if let Some(v) = pick_assign(ModifierOp::PostAssign) {
+                val = v;
             }
 
             if let Some(node_mut) = nodes.get_mut(&target_id) {
@@ -1782,7 +1823,18 @@ impl DogmaEngine {
                 0.0
             };
 
-            let cap_need = node.attr(&self.sde, attrs::CAPACITOR_NEED);
+            let is_fueled_shield_booster =
+                self.sde.has_effect(m.type_id, effects::FUELED_SHIELD_BOOSTING);
+            let is_fueled_armor_repairer =
+                self.sde.has_effect(m.type_id, effects::FUELED_ARMOR_REPAIR);
+            let charge_node = nodes.get(&NodeId::Charge(idx));
+
+            // Loaded Ancillary Shield Boosters run on Cap Booster charges instead of ship capacitor.
+            let cap_need = if is_fueled_shield_booster && charge_node.is_some() {
+                0.0
+            } else {
+                node.attr(&self.sde, attrs::CAPACITOR_NEED)
+            };
             if eff_state.is_active_or_higher() && cycle_time_s > 0.0 && cap_need.abs() > 1e-6 {
                 cap_consumers.push(CapConsumer {
                     cap_need,
@@ -1794,7 +1846,6 @@ impl DogmaEngine {
             let mut mod_dps = 0.0;
             let mut mod_volley = 0.0;
             if eff_state.is_active_or_higher() && (is_turret || is_launcher) && cycle_time_s > 0.0 {
-                let charge_node = nodes.get(&NodeId::Charge(idx));
                 let (em, therm, kin, exp) = if let Some(cn) = charge_node {
                     (
                         cn.attr(&self.sde, attrs::EM_DAMAGE),
@@ -1870,13 +1921,21 @@ impl DogmaEngine {
                 }
             }
 
+            // Ancillary Armor Repairers get 3x (`chargedArmorDamageMultiplier`) repair when loaded with Nanite Repair Paste
+            let aar_paste_mult = if is_fueled_armor_repairer && charge_node.is_some() {
+                let cm = node.attr(&self.sde, attrs::CHARGED_ARMOR_DAMAGE_MULTIPLIER);
+                if cm > 0.0 { cm } else { 3.0 }
+            } else {
+                1.0
+            };
+
             // Active repair / shield boost
             if eff_state.is_active_or_higher() && cycle_time_s > 0.0 {
                 let sb = node.attr(&self.sde, attrs::SHIELD_BONUS);
                 if sb > 0.0 {
                     shield_boost_hps += sb / cycle_time_s;
                 }
-                let ar = node.attr(&self.sde, attrs::ARMOR_DAMAGE_AMOUNT);
+                let ar = node.attr(&self.sde, attrs::ARMOR_DAMAGE_AMOUNT) * aar_paste_mult;
                 if ar > 0.0 {
                     armor_repair_hps += ar / cycle_time_s;
                 }
@@ -1906,7 +1965,6 @@ impl DogmaEngine {
             }
 
             let reload_time_s = node.attr(&self.sde, attrs::RELOAD_TIME) / 1000.0;
-            let charge_node = nodes.get(&NodeId::Charge(idx));
             let charge_count = match (m.charge_type_id, self.sde.numeric.types.get(&m.type_id)) {
                 (Some(cid), Some(mrec)) => self
                     .sde
@@ -1924,10 +1982,15 @@ impl DogmaEngine {
                 _ => 0,
             };
 
-            // Net capacitor rate in GJ/s (negative = drain, positive = Cap Booster / Nosferatu)
-            let charge_cap_bonus = charge_node
-                .map(|cn| cn.attr(&self.sde, attrs::CAPACITOR_BONUS))
-                .unwrap_or(0.0);
+            // Net capacitor rate in GJ/s (negative = drain, positive = Cap Booster / Nosferatu).
+            // Note: Ancillary Shield Boosters consume Cap Booster charges to fuel boosts, not inject cap.
+            let charge_cap_bonus = if is_fueled_shield_booster {
+                0.0
+            } else {
+                charge_node
+                    .map(|cn| cn.attr(&self.sde, attrs::CAPACITOR_BONUS))
+                    .unwrap_or(0.0)
+            };
             let nos_transfer = node.attr(&self.sde, attrs::POWER_TRANSFER_AMOUNT);
             let cap_rate_gjs = if eff_state.is_active_or_higher() && cycle_time_s > 0.0 {
                 if charge_cap_bonus > 0.0 {
@@ -2022,7 +2085,7 @@ impl DogmaEngine {
             let warp_scram_str = node.attr(&self.sde, attrs::WARP_SCRAMBLE_STRENGTH);
             let neut_amount = node.attr(&self.sde, attrs::ENERGY_NEUT_AMOUNT);
             let sb_val = node.attr(&self.sde, attrs::SHIELD_BONUS);
-            let ar_val = node.attr(&self.sde, attrs::ARMOR_DAMAGE_AMOUNT);
+            let ar_val = node.attr(&self.sde, attrs::ARMOR_DAMAGE_AMOUNT) * aar_paste_mult;
             let hr_val = node.attr(&self.sde, attrs::STRUCTURE_DAMAGE_AMOUNT);
 
             let (misc_info, misc_tooltip) = if is_rah {

@@ -210,7 +210,13 @@ pub mod attrs {
     pub const REQUIRED_SKILL_1: u32 = 182;
     pub const REQUIRED_SKILL_2: u32 = 183;
     pub const REQUIRED_SKILL_3: u32 = 184;
+    pub const REQUIRED_SKILL_4: u32 = 1285;
+    pub const REQUIRED_SKILL_5: u32 = 1289;
+    pub const REQUIRED_SKILL_6: u32 = 1290;
     pub const SKILL_LEVEL: u32 = 280;
+
+    // Ancillary Repair / Boosters
+    pub const CHARGED_ARMOR_DAMAGE_MULTIPLIER: u32 = 1886;
 
     // Implants & Boosters
     pub const IMPLANTNESS: u32 = 331;
@@ -253,6 +259,8 @@ pub mod effects {
     pub const HARDPOINT_MODIFIER_EFFECT: u32 = 3773;
     pub const SLOT_MODIFIER: u32 = 3774;
     pub const ADAPTIVE_ARMOR_HARDENER: u32 = 4928;
+    pub const FUELED_SHIELD_BOOSTING: u32 = 4936;
+    pub const FUELED_ARMOR_REPAIR: u32 = 5275;
 
     // Effect categories in CCP SDE
     pub const CAT_PASSIVE: u32 = 0;
