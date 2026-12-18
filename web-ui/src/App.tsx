@@ -1867,8 +1867,6 @@ export function App() {
       }}
     >
       <TopToolbar
-        fit={activeFit}
-        stats={stats}
         manifest={effectiveManifest}
         activeBuild={activeBuild}
         compareBuild={compareBuild}
@@ -1877,9 +1875,6 @@ export function App() {
         calcTimeMs={calcTimeMs}
         esiSession={esiSession}
         cloudSession={cloudSession}
-        savedSkillProfiles={savedSkillProfiles}
-        onRenameFit={(name) => updateActiveFit((f) => ({ ...f, name }))}
-        onChangeSkillProfile={(profile) => updateActiveFit((f) => ({ ...f, skills: profile }))}
         onSelectSdeBuild={handleSelectSdeBuild}
         onSelectCompareBuild={handleSelectCompareBuild}
         onOpenOlderSde={() => {
@@ -1887,11 +1882,9 @@ export function App() {
           setShowOlderSdeModal(true);
         }}
         onOpenImport={() => setShowImportModal(true)}
-        onOpenShare={handleOpenShare}
         onOpenCompareFits={() => setShowCompareFitsModal(true)}
         onOpenLocalEsi={() => setShowLocalEsiModal(true)}
         onOpenCloudSync={() => setShowCloudSyncModal(true)}
-        onCopyEft={handleCopyEft}
         onExportZip={handleExportZip}
         onImportZipFile={handleImportZipFile}
       />
@@ -2011,6 +2004,11 @@ export function App() {
             stats={stats}
             openFits={openFits}
             activeFitId={activeFitId}
+            savedSkillProfiles={savedSkillProfiles}
+            onRenameFit={(name) => updateActiveFit((f) => ({ ...f, name }))}
+            onChangeSkillProfile={(profile) => updateActiveFit((f) => ({ ...f, skills: profile }))}
+            onCopyEft={handleCopyEft}
+            onOpenShare={handleOpenShare}
             onSelectFitTab={openFitInTab}
             onCloseFitTab={closeFitTab}
             onCloseOtherTabs={closeOtherTabs}

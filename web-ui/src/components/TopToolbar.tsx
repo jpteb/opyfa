@@ -1,10 +1,8 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { EveSsoSession } from '../esi/eveSsoPkce';
-import type { FitState, SdeManifest, ShipStats, SkillProfile } from '../types';
+import type { SdeManifest } from '../types';
 
 interface TopToolbarProps {
-  fit: FitState | null;
-  stats: ShipStats | null;
   manifest: SdeManifest | null;
   activeBuild: number | null;
   compareBuild: number | null;
@@ -13,30 +11,18 @@ interface TopToolbarProps {
   calcTimeMs: number | null;
   esiSession: EveSsoSession | null;
   cloudSession: EveSsoSession | null;
-  savedSkillProfiles: SkillProfile[];
-  onRenameFit: (name: string) => void;
-  onChangeSkillProfile: (profile: SkillProfile) => void;
   onSelectSdeBuild: (build: number) => void;
   onSelectCompareBuild: (build: number | null) => void;
   onOpenOlderSde: () => void;
   onOpenImport: () => void;
-  onOpenShare: () => void;
   onOpenCompareFits: () => void;
   onOpenLocalEsi: () => void;
   onOpenCloudSync: () => void;
-  onCopyEft: () => void;
   onExportZip: () => void;
   onImportZipFile: (file: File) => void;
 }
 
 const LOAD_OLDER_SDE_VALUE = '__load_older_sde__';
-
-const BUILTIN_PROFILES: SkillProfile[] = [
-  { name: 'All V', default_level: 5 },
-  { name: 'All IV', default_level: 4 },
-  { name: 'All III', default_level: 3 },
-  { name: 'All 0', default_level: 0 },
-];
 
 function formatSdeShortLabel(label: string, releaseDate: string, build: number): string {
   // Date-keyed legacy Fuzzwork dumps (2019–2025) use YYYYMMDD as build key
@@ -50,8 +36,6 @@ function formatSdeShortLabel(label: string, releaseDate: string, build: number):
 }
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
-  fit,
-  stats,
   manifest,
   activeBuild,
   compareBuild,
@@ -60,26 +44,41 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   calcTimeMs,
   esiSession,
   cloudSession,
-  savedSkillProfiles,
-  onRenameFit,
-  onChangeSkillProfile,
   onSelectSdeBuild,
   onSelectCompareBuild,
   onOpenOlderSde,
   onOpenImport,
-  onOpenShare,
   onOpenCompareFits,
   onOpenLocalEsi,
   onOpenCloudSync,
-  onCopyEft,
   onExportZip,
   onImportZipFile,
 }) => {
   const zipInputRef = useRef<HTMLInputElement>(null);
-  const allProfiles = [...BUILTIN_PROFILES, ...savedSkillProfiles];
+  const libraryMenuRef = useRef<HTMLDivElement>(null);
+  const [showLibraryMenu, setShowLibraryMenu] = useState(false);
+
+  useEffect(() => {
+    if (!showLibraryMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (libraryMenuRef.current && !libraryMenuRef.current.contains(e.target as Node)) {
+        setShowLibraryMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowLibraryMenu(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showLibraryMenu]);
 
   return (
-    <header className="top-toolbar">
+    <header className="top-toolbar" aria-label="Global Application Menu">
+      {/* Brand & global storage status */}
       <div className="toolbar-brand">
         <span className="brand-mark" aria-hidden="true">
           ◈
@@ -100,120 +99,102 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         </button>
       </div>
 
-      {fit && (
-        <div className="toolbar-fit-meta">
-          <span className="hull-tag">{stats?.ship_name ?? `#${fit.ship_type_id}`}</span>
-          <input
-            id="fit-name-input"
-            className="fit-name-input"
-            value={fit.name}
-            onChange={(e) => onRenameFit(e.target.value)}
-            aria-label="Fit Name"
-            placeholder="Fit Name"
-          />
-          <select
-            id="skill-profile-select"
-            className="toolbar-select"
-            value={fit.skills.name}
-            onChange={(e) => {
-              const found = allProfiles.find((p) => p.name === e.target.value);
-              if (found) onChangeSkillProfile(found);
-            }}
-            title="Character Skill Profile"
-            aria-label="Character Skill Profile"
-          >
-            {allProfiles.map((p) => (
-              <option key={p.name} value={p.name}>
-                Skills: {p.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+      {/* Global workspace tools */}
+      <div className="toolbar-group">
+        <button
+          id="btn-import-fit"
+          type="button"
+          className="tb-btn"
+          onClick={onOpenImport}
+          title="Import EFT or EVE DNA into a new fit tab (or paste directly with Ctrl+V)"
+        >
+          Import Fit
+        </button>
+        <button
+          id="btn-compare-fits"
+          type="button"
+          className="tb-btn"
+          onClick={onOpenCompareFits}
+          title="Compare any two saved fits side-by-side"
+        >
+          Compare Fits
+        </button>
 
-      <div className="toolbar-actions">
-        <div className="toolbar-group">
+        <div className="toolbar-dropdown" ref={libraryMenuRef}>
           <button
-            id="btn-import-fit"
+            id="btn-library-menu"
             type="button"
-            className="tb-btn"
-            onClick={onOpenImport}
-            title="Import EFT or EVE DNA (or paste directly with Ctrl+V)"
+            className={`tb-btn ${showLibraryMenu ? 'tb-btn-open' : ''}`}
+            aria-haspopup="menu"
+            aria-expanded={showLibraryMenu}
+            onClick={() => setShowLibraryMenu((v) => !v)}
+            title="Global library backup, import/export, and sync settings"
           >
-            Import
+            Library ▾
           </button>
-          <button
-            id="btn-copy-eft"
-            type="button"
-            className="tb-btn"
-            onClick={onCopyEft}
-            disabled={!fit}
-            title="Copy active fit in EFT format (Ctrl+C)"
-          >
-            Copy EFT
-          </button>
-          <button
-            id="btn-share-fit"
-            type="button"
-            className="tb-btn tb-btn-accent"
-            onClick={onOpenShare}
-            disabled={!fit}
-            title="Share serverless compressed URL (#fit=...)"
-          >
-            Share
-          </button>
-          <button
-            id="btn-compare-fits"
-            type="button"
-            className="tb-btn"
-            onClick={onOpenCompareFits}
-            title="Compare any two saved fits side-by-side"
-          >
-            Compare Fits
-          </button>
-        </div>
-
-        <div className="toolbar-group">
-          <button
-            id="btn-export-zip"
-            type="button"
-            className="tb-btn"
-            onClick={onExportZip}
-            title="Export entire fit library + folders to portable .zip"
-          >
-            Export .zip
-          </button>
-          <button
-            id="btn-import-zip"
-            type="button"
-            className="tb-btn"
-            onClick={() => zipInputRef.current?.click()}
-            title="Import portable .zip backup (or drag & drop a .zip anywhere)"
-          >
-            Import .zip
-          </button>
-          <button
-            id="btn-local-esi"
-            type="button"
-            className={`tb-btn ${esiSession ? 'tb-btn-good' : ''}`}
-            onClick={onOpenLocalEsi}
-            title="Local-Only EVE ESI (PKCE) — character skills, implants, and fittings"
-          >
-            {esiSession ? `ESI: ${esiSession.characterName}` : 'ESI (PKCE)'}
-          </button>
-          <input
-            ref={zipInputRef}
-            type="file"
-            accept=".zip"
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) onImportZipFile(file);
-              e.target.value = '';
-            }}
-          />
+          {showLibraryMenu && (
+            <div className="toolbar-dropdown-menu" role="menu">
+              <div className="toolbar-dropdown-heading">Global Library &amp; Data</div>
+              <button
+                id="btn-export-zip"
+                type="button"
+                className="toolbar-dropdown-item"
+                role="menuitem"
+                onClick={() => {
+                  setShowLibraryMenu(false);
+                  onExportZip();
+                }}
+              >
+                <span>Export Library (.zip)</span>
+                <span className="muted">Backup all fits</span>
+              </button>
+              <button
+                id="btn-import-zip"
+                type="button"
+                className="toolbar-dropdown-item"
+                role="menuitem"
+                onClick={() => {
+                  setShowLibraryMenu(false);
+                  zipInputRef.current?.click();
+                }}
+              >
+                <span>Import Library (.zip)</span>
+                <span className="muted">Or drag &amp; drop</span>
+              </button>
+              <div className="toolbar-dropdown-sep" />
+              <button
+                type="button"
+                className="toolbar-dropdown-item"
+                role="menuitem"
+                onClick={() => {
+                  setShowLibraryMenu(false);
+                  onOpenCloudSync();
+                }}
+              >
+                <span>Cloud Sync Settings…</span>
+                <span className={cloudSession ? 'good' : 'muted'}>
+                  {cloudSession ? cloudSession.characterName : 'Local-Only'}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
 
+        <input
+          ref={zipInputRef}
+          type="file"
+          accept=".zip"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) onImportZipFile(file);
+            e.target.value = '';
+          }}
+        />
+      </div>
+
+      {/* Right-aligned global environment (SDE) & account (ESI) */}
+      <div className="toolbar-right">
         {manifest && (
           <div className="toolbar-group sde-controls">
             <label className="sde-label" htmlFor="sde-version-select">
@@ -231,7 +212,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                 }
                 onSelectSdeBuild(Number(e.target.value));
               }}
-              title="Active EVE Static Data Export version (✓ = cached locally in IndexedDB)"
+              title="Global EVE Static Data Export version (✓ = cached locally in IndexedDB)"
             >
               {manifest.builds.map((b) => {
                 const isCached = cachedSdeBuilds.has(b.build);
@@ -271,11 +252,25 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           </div>
         )}
 
-        {calcTimeMs !== null && (
-          <span className="perf-pill mono" title="WASM Dogma recalculation latency">
-            {calcTimeMs < 0.1 ? '<0.1' : calcTimeMs.toFixed(2)}ms
-          </span>
-        )}
+        <div className="toolbar-divider" aria-hidden="true" />
+
+        <div className="toolbar-group">
+          <button
+            id="btn-local-esi"
+            type="button"
+            className={`tb-btn ${esiSession ? 'tb-btn-good' : ''}`}
+            onClick={onOpenLocalEsi}
+            title="Global EVE Online ESI login (PKCE) — import character skills, implants, and fittings"
+          >
+            {esiSession ? `ESI: ${esiSession.characterName}` : 'ESI Login'}
+          </button>
+
+          {calcTimeMs !== null && (
+            <span className="perf-pill mono" title="WASM Dogma recalculation latency">
+              {calcTimeMs < 0.1 ? '<0.1' : calcTimeMs.toFixed(2)}ms
+            </span>
+          )}
+        </div>
       </div>
     </header>
   );

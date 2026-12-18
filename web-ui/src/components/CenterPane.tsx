@@ -9,6 +9,7 @@ import type {
   ItemSummary,
   ModuleState,
   ShipStats,
+  SkillProfile,
   SlotType,
 } from '../types';
 
@@ -31,6 +32,11 @@ interface CenterPaneProps {
   stats: ShipStats | null;
   openFits: FitState[];
   activeFitId: string | null;
+  savedSkillProfiles: SkillProfile[];
+  onRenameFit: (name: string) => void;
+  onChangeSkillProfile: (profile: SkillProfile) => void;
+  onCopyEft: () => void;
+  onOpenShare: () => void;
   onSelectFitTab: (fitId: string) => void;
   onCloseFitTab: (fitId: string) => void;
   onCloseOtherTabs: (fitId: string) => void;
@@ -62,6 +68,13 @@ interface CenterPaneProps {
   getPrice: (typeId: number) => number | undefined;
   additions: CenterAdditionsHandlers;
 }
+
+const BUILTIN_SKILL_PROFILES: SkillProfile[] = [
+  { name: 'All V', default_level: 5 },
+  { name: 'All IV', default_level: 4 },
+  { name: 'All III', default_level: 3 },
+  { name: 'All 0', default_level: 0 },
+];
 
 const RAH_GROUP_ID = 1150;
 
@@ -147,6 +160,11 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
   stats,
   openFits,
   activeFitId,
+  savedSkillProfiles,
+  onRenameFit,
+  onChangeSkillProfile,
+  onCopyEft,
+  onOpenShare,
   onSelectFitTab,
   onCloseFitTab,
   onCloseOtherTabs,
@@ -1218,6 +1236,62 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
       }}
     >
       {renderFitTabBar()}
+
+      <div className="fit-context-bar" aria-label="Active Fit Settings">
+        <div className="fit-context-left">
+          <span className="hull-tag">{stats.ship_name}</span>
+          <input
+            id="fit-name-input"
+            className="fit-name-input"
+            value={fit.name}
+            onChange={(e) => onRenameFit(e.target.value)}
+            aria-label="Fit Name"
+            placeholder="Fit Name"
+          />
+          <label className="fit-context-label" htmlFor="skill-profile-select">
+            Skills
+          </label>
+          <select
+            id="skill-profile-select"
+            className="toolbar-select"
+            value={fit.skills.name}
+            onChange={(e) => {
+              const allProfiles = [...BUILTIN_SKILL_PROFILES, ...savedSkillProfiles];
+              const found = allProfiles.find((p) => p.name === e.target.value);
+              if (found) onChangeSkillProfile(found);
+            }}
+            title="Character Skill Profile for this fit"
+            aria-label="Character Skill Profile"
+          >
+            {[...BUILTIN_SKILL_PROFILES, ...savedSkillProfiles].map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="fit-context-actions">
+          <button
+            id="btn-copy-eft"
+            type="button"
+            className="tb-btn"
+            onClick={onCopyEft}
+            title="Copy active fit in EFT format (Ctrl+C)"
+          >
+            Copy EFT
+          </button>
+          <button
+            id="btn-share-fit"
+            type="button"
+            className="tb-btn tb-btn-accent"
+            onClick={onOpenShare}
+            title="Share serverless compressed URL (#fit=...)"
+          >
+            Share
+          </button>
+        </div>
+      </div>
 
       {stats.warnings.length > 0 && (
         <div className="warnings-strip" role="alert">

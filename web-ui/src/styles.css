@@ -2564,3 +2564,143 @@ body,
   border-radius: 5px;
   background: var(--bg-0);
 }
+
+/* Redesigned Global Menu Bar & Fit-Specific Context Bar */
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.toolbar-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.toolbar-dropdown {
+  position: relative;
+}
+
+.tb-btn-open {
+  background: var(--bg-3);
+  border-color: var(--accent);
+  color: var(--text-0);
+}
+
+.toolbar-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 270px;
+  background: var(--bg-1);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+  padding: 4px;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.toolbar-dropdown-heading {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-2);
+  padding: 4px 8px 3px;
+}
+
+.toolbar-dropdown-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  background: transparent;
+  border: none;
+  border-radius: 3px;
+  color: var(--text-0);
+  font-size: 12px;
+  padding: 6px 8px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.toolbar-dropdown-item:hover {
+  background: var(--bg-hover);
+}
+
+.toolbar-dropdown-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 3px 4px;
+}
+
+/* Active Fit Context Bar (lives inside CenterPane directly below the active fit tab) */
+.fit-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--border-strong);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.fit-context-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 200px;
+  flex-wrap: wrap;
+}
+
+.fit-context-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-left: 4px;
+}
+
+.fit-context-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1023px) {
+  .toolbar-right {
+    margin-left: 0;
+    width: 100%;
+    gap: 6px;
+  }
+
+  .toolbar-divider {
+    display: none;
+  }
+
+  .fit-context-bar {
+    padding: 5px 8px;
+    gap: 6px;
+  }
+
+  .fit-context-left {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .fit-context-actions {
+    width: 100%;
+  }
+}
