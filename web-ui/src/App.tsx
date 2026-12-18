@@ -49,11 +49,18 @@ import type {
   StatsDelta,
   ZipImportResult,
 } from './types';
+import { computeFitContentHash, findDuplicateFit } from './utils/fitHash';
 
 type MobileTab = 'browse' | 'fit' | 'stats';
 
 function makeId(): string {
   return `fit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function clearFitUrlHash(): void {
+  if (window.location.hash.startsWith('#fit=')) {
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+  }
 }
 
 function rigSizeName(size: number | null | undefined): string {
@@ -127,6 +134,11 @@ export function App() {
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const libraryRef = useRef<FitLibrary>(library);
+
+  useEffect(() => {
+    libraryRef.current = library;
+  }, [library]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -256,20 +268,32 @@ export function App() {
           initialOpenIds = [...initialOpenIds, initialFitId];
         }
 
-        // Hydrate shared fit from URL fragment (#fit=...)
+        // Hydrate shared fit from URL fragment (#fit=...), deduplicating by total data hash,
+        // and always clear #fit= from the address bar so reloads don't re-open/duplicate it.
         if (window.location.hash.startsWith('#fit=')) {
+          const rawHash = window.location.hash;
+          clearFitUrlHash();
           try {
-            const decoded = loadedEngine.decode_share_hash(window.location.hash) as FitState;
-            decoded.id = makeId();
-            if (!decoded.folder) decoded.folder = 'Shared';
-            initialLib = {
-              ...initialLib,
-              folders: Array.from(new Set([...initialLib.folders, decoded.folder])),
-              fits: [decoded, ...initialLib.fits],
-            };
-            initialFitId = decoded.id;
-            initialOpenIds = [...initialOpenIds, decoded.id];
-            showToast(`Loaded shared fit "${decoded.name}" from URL`);
+            const decoded = loadedEngine.decode_share_hash(rawHash) as FitState;
+            const existing = findDuplicateFit(initialLib.fits, decoded);
+            if (existing) {
+              initialFitId = existing.id;
+              if (!initialOpenIds.includes(existing.id)) {
+                initialOpenIds = [...initialOpenIds, existing.id];
+              }
+              showToast(`Switched to existing fit "${existing.name}"`);
+            } else {
+              decoded.id = makeId();
+              if (!decoded.folder) decoded.folder = 'Shared';
+              initialLib = {
+                ...initialLib,
+                folders: Array.from(new Set([...initialLib.folders, decoded.folder])),
+                fits: [decoded, ...initialLib.fits],
+              };
+              initialFitId = decoded.id;
+              initialOpenIds = [...initialOpenIds, decoded.id];
+              showToast(`Loaded shared fit "${decoded.name}" from URL`);
+            }
           } catch (e) {
             console.warn('Invalid #fit= fragment:', e);
           }
@@ -290,6 +314,42 @@ export function App() {
       cancelled = true;
     };
   }, [showToast]);
+
+  // Also handle live navigation to a #fit=... URL while the app is already open
+  useEffect(() => {
+    if (!engine) return;
+    const onHashChange = () => {
+      if (!window.location.hash.startsWith('#fit=')) return;
+      const rawHash = window.location.hash;
+      clearFitUrlHash();
+      try {
+        const decoded = engine.decode_share_hash(rawHash) as FitState;
+        const existing = findDuplicateFit(libraryRef.current.fits, decoded);
+        if (existing) {
+          openFitInTab(existing.id);
+          showToast(`Switched to existing fit "${existing.name}"`);
+          return;
+        }
+        decoded.id = makeId();
+        if (!decoded.folder) decoded.folder = 'Shared';
+        setLibrary((prev) => {
+          const dup = findDuplicateFit(prev.fits, decoded);
+          if (dup) return prev;
+          return {
+            ...prev,
+            folders: Array.from(new Set([...prev.folders, decoded.folder])),
+            fits: [decoded, ...prev.fits],
+          };
+        });
+        openFitInTab(decoded.id);
+        showToast(`Loaded shared fit "${decoded.name}" from URL`);
+      } catch (e) {
+        console.warn('Invalid #fit= fragment:', e);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [engine, openFitInTab, showToast]);
 
   // Persist fit library & settings to IndexedDB on change
   useEffect(() => {
@@ -524,13 +584,31 @@ export function App() {
       showToast('No saved fittings returned by ESI');
       return;
     }
-    setLibrary((prev) => ({
-      ...prev,
-      folders: Array.from(new Set([...prev.folders, importedFits[0].folder])).sort(),
-      fits: [...importedFits, ...prev.fits],
-    }));
-    openFitInTab(importedFits[0].id);
-    showToast(`Imported ${importedFits.length} fittings from ESI`);
+    const existingFits = libraryRef.current.fits;
+    const newFits: FitState[] = [];
+    let firstTargetId: string | null = null;
+    for (const f of importedFits) {
+      const dup = findDuplicateFit(existingFits, f) ?? findDuplicateFit(newFits, f);
+      if (dup) {
+        if (!firstTargetId) firstTargetId = dup.id;
+        continue;
+      }
+      if (!firstTargetId) firstTargetId = f.id;
+      newFits.push(f);
+    }
+    if (newFits.length > 0) {
+      setLibrary((prev) => ({
+        ...prev,
+        folders: Array.from(new Set([...prev.folders, ...newFits.map((f) => f.folder)])).sort(),
+        fits: [...newFits, ...prev.fits],
+      }));
+    }
+    if (firstTargetId) openFitInTab(firstTargetId);
+    showToast(
+      newFits.length > 0
+        ? `Imported ${newFits.length} new fittings from ESI`
+        : 'All ESI fittings already exist — switched to existing fit',
+    );
   }, [esiSession, openFitInTab, showToast]);
 
   const handleEsiDisconnect = useCallback(async () => {
@@ -1317,7 +1395,7 @@ export function App() {
     [updateActiveFit],
   );
 
-  // Import EFT or DNA text
+  // Import EFT, DNA, or #fit=... share URL text (deduplicating by total canonical fit hash)
   const handleImportText = useCallback(
     (raw: string): string | null => {
       if (!engine) return 'Engine not initialized';
@@ -1325,20 +1403,34 @@ export function App() {
       try {
         let imported: FitState;
         let warnings: string[] = [];
-        if (trimmed.startsWith('[')) {
+        if (trimmed.includes('#fit=') || trimmed.startsWith('fit=')) {
+          imported = engine.decode_share_hash(trimmed) as FitState;
+        } else if (trimmed.startsWith('[')) {
           const res = engine.parse_eft(trimmed) as { fit: FitState; warnings: string[] };
           imported = res.fit;
           warnings = res.warnings;
         } else {
           imported = engine.parse_dna(trimmed) as FitState;
         }
+
+        const existing = findDuplicateFit(libraryRef.current.fits, imported);
+        if (existing) {
+          openFitInTab(existing.id);
+          showToast(`Fit "${existing.name}" already exists — switched to existing fit`);
+          return null;
+        }
+
         imported.id = makeId();
         imported.folder = imported.folder || 'Imported';
-        setLibrary((prev) => ({
-          ...prev,
-          folders: Array.from(new Set([...prev.folders, imported.folder])),
-          fits: [imported, ...prev.fits],
-        }));
+        setLibrary((prev) => {
+          const dup = findDuplicateFit(prev.fits, imported);
+          if (dup) return prev;
+          return {
+            ...prev,
+            folders: Array.from(new Set([...prev.folders, imported.folder])),
+            fits: [imported, ...prev.fits],
+          };
+        });
         openFitInTab(imported.id);
         showToast(
           warnings.length > 0
@@ -1372,7 +1464,6 @@ export function App() {
     const baseUrl = `${window.location.origin}${window.location.pathname}`;
     const result = engine.encode_share_hash(activeFit, baseUrl.length) as ShareHashResult;
     const fullUrl = `${baseUrl}${result.hash}`;
-    window.history.replaceState(null, '', result.hash);
     setShareModalData({ result, fullUrl });
   }, [engine, activeFit]);
 
@@ -1412,7 +1503,8 @@ export function App() {
     (mode: 'merge_skip' | 'merge_rename' | 'replace') => {
       if (!zipImportData) return;
       const incoming = zipImportData.library;
-      let firstAddedId: string | null = null;
+      let firstTargetId: string | null = null;
+      let addedCount = 0;
       setLibrary((prev) => {
         const ensureIds = (fits: FitState[]) => fits.map((f) => ({ ...f, id: f.id || makeId() }));
         if (mode === 'replace') {
@@ -1420,22 +1512,32 @@ export function App() {
           const firstId = replaced.fits[0]?.id ?? null;
           setOpenFitIds(firstId ? [firstId] : []);
           setActiveFitId(firstId);
+          addedCount = replaced.fits.length;
           return replaced;
         }
         const existingKeys = new Set(
           prev.fits.map((f) => `${f.folder}|${f.ship_type_id}|${f.name.toLowerCase()}`),
         );
+        const existingHashes = new Map(prev.fits.map((f) => [computeFitContentHash(f), f.id]));
         const mergedFits = [...prev.fits];
         for (const rawFit of incoming.fits) {
+          const contentHash = computeFitContentHash(rawFit);
+          const dupId = existingHashes.get(contentHash);
+          if (dupId) {
+            if (!firstTargetId) firstTargetId = dupId;
+            continue;
+          }
           const fit = { ...rawFit, id: makeId() };
           const key = `${fit.folder}|${fit.ship_type_id}|${fit.name.toLowerCase()}`;
           if (existingKeys.has(key)) {
             if (mode === 'merge_skip') continue;
             fit.name = `${fit.name} (Imported)`;
           }
-          if (!firstAddedId) firstAddedId = fit.id;
+          if (!firstTargetId) firstTargetId = fit.id;
           existingKeys.add(`${fit.folder}|${fit.ship_type_id}|${fit.name.toLowerCase()}`);
+          existingHashes.set(contentHash, fit.id);
           mergedFits.push(fit);
+          addedCount += 1;
         }
         return {
           version: prev.version ?? 4,
@@ -1443,10 +1545,14 @@ export function App() {
           fits: mergedFits,
         };
       });
-      if (firstAddedId && mode !== 'replace') {
-        openFitInTab(firstAddedId);
+      if (firstTargetId && mode !== 'replace') {
+        openFitInTab(firstTargetId);
       }
-      showToast(`Imported ${incoming.fits.length} fits (${mode.replace('_', ' ')})`);
+      showToast(
+        addedCount > 0
+          ? `Imported ${addedCount} fits (${mode.replace('_', ' ')})`
+          : 'All fits in archive already exist',
+      );
       setZipImportData(null);
     },
     [zipImportData, openFitInTab, showToast],
