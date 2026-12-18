@@ -605,14 +605,15 @@ body,
 
 .fitting-table-wrap {
   flex: 1;
-  overflow-y: auto;
+  overflow: auto;
   min-height: 0;
 }
 
 .fitting-table {
   width: 100%;
+  min-width: 680px;
   border-collapse: collapse;
-  table-layout: fixed;
+  table-layout: auto;
 }
 
 .fitting-table thead th {
@@ -621,28 +622,65 @@ body,
   z-index: 2;
   background: var(--bg-1);
   border-bottom: 1px solid var(--border-strong);
-  padding: 5px 6px;
+  padding: 4px 4px;
   text-align: left;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .col-state {
-  width: 62px;
+  width: 46px;
+  white-space: nowrap;
 }
 .col-name {
-  width: auto;
+  min-width: 145px;
 }
 .col-num {
-  width: 58px;
+  width: 42px;
   text-align: right !important;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.col-range {
+  white-space: nowrap;
+  text-align: right !important;
+  font-size: 11px;
+}
+.col-misc {
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-1);
+}
+.col-ammo {
+  white-space: nowrap;
+  max-width: 185px;
+}
+.ammo-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+}
+.ammo-cell .charge-select {
+  max-width: 142px;
+  font-size: 11px;
+  padding: 1px 4px;
+}
+.charge-count {
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+.cap-drain-cell {
+  color: #f5b971;
 }
 .col-act {
-  width: 52px;
+  width: 40px;
   text-align: right;
+  white-space: nowrap;
 }
 
 .rack-header-row td {

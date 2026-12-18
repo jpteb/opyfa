@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { formatIsk } from '../esi/marketPrices';
 import type {
   AdditionsTab,
   FitState,
@@ -50,6 +51,7 @@ export interface AdditionsPaneProps {
   onDropItemToAdditions: (item: ItemSummary, activeTab: AdditionsTab) => void;
   getItemInfo: (typeId: number) => ItemSummary | null;
   getGroupedCharges: (typeId: number) => GroupedCharges;
+  getPrice: (typeId: number) => number | undefined;
   searchItems: (query: string) => ItemSummary[];
 }
 
@@ -111,6 +113,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
   onDropItemToAdditions,
   getItemInfo,
   getGroupedCharges,
+  getPrice,
   searchItems,
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
@@ -342,6 +345,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                       <th>Drone</th>
                       <th className="col-num">BW</th>
                       <th className="col-num">Volume</th>
+                      <th className="col-num">Price</th>
                       <th className="col-act"></th>
                     </tr>
                   </thead>
@@ -350,6 +354,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                       const info = getItemInfo(d.type_id);
                       const unitVol = info?.volume ?? 0;
                       const totalVol = unitVol * d.quantity;
+                      const stackPrice = (getPrice(d.type_id) ?? 0) * d.quantity;
                       return (
                         <tr key={`drone-${idx}`} className="add-row">
                           <td className="col-add-state">
@@ -405,6 +410,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                               ? `${fmtVol(unitVol)} (${fmtVol(totalVol)})`
                               : fmtVol(unitVol)}
                           </td>
+                          <td className="col-num mono muted">{formatIsk(stackPrice)}</td>
                           <td className="col-act">
                             <button
                               type="button"
@@ -556,6 +562,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                         <th className="col-add-qty">Qty</th>
                         <th>Name</th>
                         <th className="col-num">Volume</th>
+                        <th className="col-num">Price</th>
                         <th className="col-act"></th>
                       </tr>
                     </thead>
@@ -564,6 +571,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                         const info = getItemInfo(c.type_id);
                         const unitVol = info?.volume ?? 0;
                         const totalVol = unitVol * c.quantity;
+                        const stackPrice = (getPrice(c.type_id) ?? 0) * c.quantity;
                         return (
                           <tr key={`cargo-${idx}`} className="add-row">
                             <td className="col-add-qty">
@@ -589,6 +597,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                                 ? `${fmtVol(unitVol)} (${fmtVol(totalVol)})`
                                 : fmtVol(unitVol)}
                             </td>
+                            <td className="col-num mono muted">{formatIsk(stackPrice)}</td>
                             <td className="col-act">
                               <button
                                 type="button"

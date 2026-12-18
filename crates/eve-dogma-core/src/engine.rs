@@ -380,10 +380,10 @@ impl DogmaEngine {
         self.apply_propulsion_modules(&mut nodes);
 
         // 3b. Reactive Armor Hardener convergence against incoming damage profile
-        self.apply_reactive_armor_hardener(&mut nodes, fit);
+        let rah_res = self.apply_reactive_armor_hardener(&mut nodes, fit);
 
         // 4. Aggregate ShipStats
-        self.collect_ship_stats(fit, &nodes, &module_available, warnings)
+        self.collect_ship_stats(fit, &nodes, &module_available, rah_res, warnings)
     }
 
     fn make_node(
@@ -1057,7 +1057,11 @@ impl DogmaEngine {
         }
     }
 
-    fn apply_reactive_armor_hardener(&self, nodes: &mut HashMap<NodeId, ItemNode>, fit: &FitState) {
+    fn apply_reactive_armor_hardener(
+        &self,
+        nodes: &mut HashMap<NodeId, ItemNode>,
+        fit: &FitState,
+    ) -> Option<[f64; 4]> {
         let mut rah_shift = None;
         for node in nodes.values() {
             if matches!(node.id, NodeId::Module(_))
@@ -1071,7 +1075,7 @@ impl DogmaEngine {
             }
         }
         let Some(shift_step) = rah_shift else {
-            return;
+            return None;
         };
 
         // Total RAH resistance pool is 60% (starts at 15% each: resonance 0.85)
@@ -1133,6 +1137,7 @@ impl DogmaEngine {
                 ship.attrs.insert(attr_ids[i], current * (1.0 - rah_res[i]));
             }
         }
+        Some(rah_res)
     }
 
     fn collect_ship_stats(
@@ -1140,6 +1145,7 @@ impl DogmaEngine {
         fit: &FitState,
         nodes: &HashMap<NodeId, ItemNode>,
         module_available: &[bool],
+        rah_res: Option<[f64; 4]>,
         mut warnings: Vec<FitWarning>,
     ) -> ShipStats {
         let ship = &nodes[&NodeId::Ship];
@@ -1355,6 +1361,199 @@ impl DogmaEngine {
                 }
             }
 
+            let reload_time_s = node.attr(&self.sde, attrs::RELOAD_TIME) / 1000.0;
+            let charge_node = nodes.get(&NodeId::Charge(idx));
+            let charge_count = match (m.charge_type_id, self.sde.numeric.types.get(&m.type_id)) {
+                (Some(cid), Some(mrec)) => self
+                    .sde
+                    .numeric
+                    .types
+                    .get(&cid)
+                    .map(|crec| {
+                        if mrec.capacity > 0.0 && crec.volume > 0.0 {
+                            (mrec.capacity / crec.volume + 1e-9).floor() as u32
+                        } else {
+                            0
+                        }
+                    })
+                    .unwrap_or(0),
+                _ => 0,
+            };
+
+            // Net capacitor rate in GJ/s (negative = drain, positive = Cap Booster / Nosferatu)
+            let charge_cap_bonus = charge_node
+                .map(|cn| cn.attr(&self.sde, attrs::CAPACITOR_BONUS))
+                .unwrap_or(0.0);
+            let nos_transfer = node.attr(&self.sde, attrs::POWER_TRANSFER_AMOUNT);
+            let cap_rate_gjs = if m.state.is_active_or_higher() && cycle_time_s > 0.0 {
+                if charge_cap_bonus > 0.0 {
+                    let shots = charge_count.max(1) as f64;
+                    let total_time = shots * cycle_time_s + reload_time_s.max(0.0);
+                    if total_time > 0.0 {
+                        (charge_cap_bonus * shots) / total_time
+                    } else {
+                        0.0
+                    }
+                } else if nos_transfer > 0.0 {
+                    nos_transfer / cycle_time_s
+                } else if cap_need.abs() > 1e-6 {
+                    -(cap_need / cycle_time_s)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+
+            // Optimal & falloff range (Turrets, Smartbombs, Missiles, Neuts, EWAR, Remote Reps).
+            // Read directly from node.attrs rather than SDE attribute defaults (CCP sets falloff defaultValue=1m).
+            let mut optimal_m = node.attrs.get(&attrs::MAX_RANGE).copied().unwrap_or(0.0);
+            let mut falloff_m = node.attrs.get(&attrs::FALLOFF).copied().unwrap_or(0.0);
+            let falloff_eff = node
+                .attrs
+                .get(&attrs::FALLOFF_EFFECTIVENESS)
+                .copied()
+                .unwrap_or(0.0);
+            if falloff_m <= 0.0 && falloff_eff > 0.0 {
+                falloff_m = falloff_eff;
+            }
+            let emp_range = node
+                .attrs
+                .get(&attrs::EMP_FIELD_RANGE)
+                .copied()
+                .unwrap_or(0.0);
+            if optimal_m <= 0.0 && emp_range > 0.0 {
+                optimal_m = emp_range;
+            }
+            if is_launcher && optimal_m <= 0.0 {
+                if let Some(cn) = charge_node {
+                    let m_vel = cn.attr(&self.sde, attrs::MAX_VELOCITY);
+                    let m_delay_s = cn.attr(&self.sde, attrs::EXPLOSION_DELAY) / 1000.0;
+                    if m_vel > 0.0 && m_delay_s > 0.0 {
+                        optimal_m = m_vel * m_delay_s;
+                    }
+                }
+            }
+
+            let tracking = node.attrs.get(&attrs::TRACKING_SPEED).copied().unwrap_or(0.0);
+
+            // Pyfa-style context-sensitive Misc column value
+            let fmt_compact = |v: f64| -> String {
+                let av = v.abs();
+                if av >= 1000.0 {
+                    format!("{:.1}k", v / 1000.0).replace(".0k", "k")
+                } else if av >= 100.0 {
+                    format!("{:.0}", v)
+                } else {
+                    let s = format!("{:.1}", v);
+                    s.strip_suffix(".0").unwrap_or(&s).to_string()
+                }
+            };
+            let fmt_sec = |s: f64| -> String {
+                let txt = format!("{:.1}", s);
+                format!("{}s", txt.strip_suffix(".0").unwrap_or(&txt))
+            };
+
+            let is_rah = node.group_id == groups::REACTIVE_ARMOR_HARDENER
+                || self.sde.has_effect(node.type_id, effects::ADAPTIVE_ARMOR_HARDENER);
+            let neut_amount = node.attr(&self.sde, attrs::ENERGY_NEUT_AMOUNT);
+            let sb_val = node.attr(&self.sde, attrs::SHIELD_BONUS);
+            let ar_val = node.attr(&self.sde, attrs::ARMOR_DAMAGE_AMOUNT);
+            let hr_val = node.attr(&self.sde, attrs::STRUCTURE_DAMAGE_AMOUNT);
+
+            let (misc_info, misc_tooltip) = if is_rah {
+                if m.state.is_active_or_higher() {
+                    if let Some(r) = rah_res {
+                        let f = |x: f64| {
+                            let pct = (x * 100.0 * 10.0).round() / 10.0;
+                            if (pct - pct.round()).abs() < 0.05 {
+                                format!("{:.0}%", pct)
+                            } else {
+                                format!("{:.1}%", pct)
+                            }
+                        };
+                        (
+                            format!("{} | {} | {} | {}", f(r[0]), f(r[1]), f(r[2]), f(r[3])),
+                            "Converged EM | Thermal | Kinetic | Explosive armor resistances".to_string(),
+                        )
+                    } else {
+                        ("15% | 15% | 15% | 15%".to_string(), "Base RAH shifts".to_string())
+                    }
+                } else {
+                    (String::new(), String::new())
+                }
+            } else if charge_cap_bonus > 0.0 && cycle_time_s > 0.0 {
+                let info = if reload_time_s > 0.0 {
+                    format!(
+                        "{} / {} (+{})",
+                        fmt_compact(charge_cap_bonus),
+                        fmt_sec(cycle_time_s),
+                        fmt_sec(reload_time_s)
+                    )
+                } else {
+                    format!("{} / {}", fmt_compact(charge_cap_bonus), fmt_sec(cycle_time_s))
+                };
+                (info, "Capacitor injected per cycle (+reload time)".to_string())
+            } else if is_turret && tracking > 0.0 {
+                (
+                    format!("{:.2}", tracking),
+                    "Turret tracking speed (rad/s)".to_string(),
+                )
+            } else if neut_amount > 0.0 && cycle_time_s > 0.0 {
+                (
+                    format!("-{}/s", fmt_compact(neut_amount / cycle_time_s)),
+                    "Energy neutralized per second (GJ/s)".to_string(),
+                )
+            } else if nos_transfer > 0.0 && cycle_time_s > 0.0 {
+                (
+                    format!("+{}/s", fmt_compact(nos_transfer / cycle_time_s)),
+                    "Capacitor transferred per second (GJ/s)".to_string(),
+                )
+            } else if sb_val > 0.0 && cycle_time_s > 0.0 {
+                (
+                    format!("+{}/s", fmt_compact(sb_val / cycle_time_s)),
+                    "Shield boosted per second (HP/s)".to_string(),
+                )
+            } else if ar_val > 0.0 && cycle_time_s > 0.0 {
+                (
+                    format!("+{}/s", fmt_compact(ar_val / cycle_time_s)),
+                    "Armor repaired per second (HP/s)".to_string(),
+                )
+            } else if hr_val > 0.0 && cycle_time_s > 0.0 {
+                (
+                    format!("+{}/s", fmt_compact(hr_val / cycle_time_s)),
+                    "Hull repaired per second (HP/s)".to_string(),
+                )
+            } else if !is_turret && !is_launcher {
+                // Damage upgrade mods (MagStab, Gyrostab, BCS, Heat Sink)
+                let dm = node.attrs.get(&attrs::DAMAGE_MULTIPLIER).copied().unwrap_or(0.0);
+                let missile_dm = node.attrs.get(&213).copied().unwrap_or(0.0); // missileDamageMultiplierBonus
+                let sm = node.attrs.get(&attrs::SPEED_MULTIPLIER).copied().unwrap_or(0.0);
+                let eff_dm = if dm > 1.001 {
+                    dm
+                } else if missile_dm > 1.001 {
+                    missile_dm
+                } else {
+                    1.0
+                };
+                let eff_sm = if sm > 0.0 && sm < 0.999 { sm } else { 1.0 };
+                if (eff_dm > 1.001 || eff_sm < 0.999) && m.slot == SlotType::Low {
+                    let dps_pct = ((eff_dm / eff_sm) - 1.0) * 100.0;
+                    if dps_pct.abs() > 0.05 {
+                        (
+                            format!("+{:.1}%", dps_pct),
+                            "Combined DPS bonus (damage × rate of fire)".to_string(),
+                        )
+                    } else {
+                        (String::new(), String::new())
+                    }
+                } else {
+                    (String::new(), String::new())
+                }
+            } else {
+                (String::new(), String::new())
+            };
+
             module_stats.push(ModuleComputedStats {
                 module_index: idx,
                 type_id: m.type_id,
@@ -1364,11 +1563,16 @@ impl DogmaEngine {
                 calibration,
                 cycle_time_s,
                 cap_need,
+                cap_rate_gjs,
+                reload_time_s,
+                charge_count,
                 dps: mod_dps,
                 volley: mod_volley,
-                optimal_m: node.attr(&self.sde, attrs::MAX_RANGE),
-                falloff_m: node.attr(&self.sde, attrs::FALLOFF),
-                tracking: node.attr(&self.sde, attrs::TRACKING_SPEED),
+                optimal_m,
+                falloff_m,
+                tracking,
+                misc_info,
+                misc_tooltip,
                 attributes: inspected,
             });
         }

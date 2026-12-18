@@ -186,11 +186,16 @@ export interface ModuleComputedStats {
   calibration: number;
   cycle_time_s: number;
   cap_need: number;
+  cap_rate_gjs: number;
+  reload_time_s: number;
+  charge_count: number;
   dps: number;
   volley: number;
   optimal_m: number;
   falloff_m: number;
   tracking: number;
+  misc_info: string;
+  misc_tooltip: string;
   attributes: Record<string, number>;
 }
 

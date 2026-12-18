@@ -133,6 +133,7 @@ pub mod attrs {
     pub const MAX_RANGE: u32 = 54; // Optimal range in m
     pub const DAMAGE_MULTIPLIER: u32 = 64;
     pub const DURATION: u32 = 73; // Cycle time in ms
+    pub const EMP_FIELD_RANGE: u32 = 99; // Smartbomb range in m
     pub const EM_DAMAGE: u32 = 114;
     pub const EXPLOSIVE_DAMAGE: u32 = 116;
     pub const KINETIC_DAMAGE: u32 = 117;
@@ -140,7 +141,10 @@ pub mod attrs {
     pub const WEAPON_RANGE_MULTIPLIER: u32 = 120;
     pub const FALLOFF: u32 = 158;
     pub const TRACKING_SPEED: u32 = 160;
+    pub const SPEED_MULTIPLIER: u32 = 204; // Weapon ROF multiplier on BCS/Gyrostab/MagStab/Heat Sink
+    pub const EXPLOSION_DELAY: u32 = 281; // Missile flight time in ms
     pub const FALLOFF_MULTIPLIER: u32 = 517;
+    pub const FALLOFF_EFFECTIVENESS: u32 = 2044; // EWAR/Neut/Remote Rep falloff in m
     pub const CHARGE_SIZE: u32 = 128;
     pub const CHARGE_GROUP_1: u32 = 604;
     pub const CHARGE_GROUP_2: u32 = 605;

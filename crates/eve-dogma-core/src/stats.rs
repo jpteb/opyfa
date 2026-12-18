@@ -198,11 +198,24 @@ pub struct ModuleComputedStats {
     pub calibration: f64,
     pub cycle_time_s: f64,
     pub cap_need: f64,
+    /// Net capacitor flow in GJ/s (negative = drain, positive = Cap Booster / Nosferatu injection).
+    #[serde(default)]
+    pub cap_rate_gjs: f64,
+    #[serde(default)]
+    pub reload_time_s: f64,
+    /// Max charges loaded in the module (`floor(module.capacity / charge.volume)`).
+    #[serde(default)]
+    pub charge_count: u32,
     pub dps: f64,
     pub volley: f64,
     pub optimal_m: f64,
     pub falloff_m: f64,
     pub tracking: f64,
+    /// Pyfa-style context-sensitive Misc column value (e.g. tracking, RAH resists, cap booster cycle, neut/s, dmg mod %).
+    #[serde(default)]
+    pub misc_info: String,
+    #[serde(default)]
+    pub misc_tooltip: String,
     /// Selected final modified attributes for inspection / tooltips.
     pub attributes: BTreeMap<u32, f64>,
 }

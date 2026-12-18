@@ -16,6 +16,7 @@ import { RightPane } from './components/RightPane';
 import { TopToolbar } from './components/TopToolbar';
 import { createStarterFits } from './data/starterFits';
 import { fetchSdeManifest, loadSdeEngine, type WasmDogmaEngine } from './engine/wasmClient';
+import { fetchMarketPrices } from './esi/marketPrices';
 import {
   completeEvePkceCallbackIfPresent,
   fetchCharacterFittings,
@@ -87,6 +88,7 @@ export function App() {
   const [slotFilter, setSlotFilter] = useState('All');
   const [ships, setShips] = useState<ItemSummary[]>([]);
   const [marketTree, setMarketTree] = useState<MarketGroupNode[]>([]);
+  const [marketPrices, setMarketPrices] = useState<Map<number, number>>(() => new Map());
   const [toast, setToast] = useState<string | null>(null);
 
   // Phase 3 (Local ESI) & Phase 4 (Opt-In Cloud Sync)
@@ -102,8 +104,8 @@ export function App() {
   });
 
   // Desktop resizable pane widths
-  const [leftWidth, setLeftWidth] = useState(300);
-  const [rightWidth, setRightWidth] = useState(310);
+  const [leftWidth, setLeftWidth] = useState(265);
+  const [rightWidth, setRightWidth] = useState(285);
 
   // Mobile active tab (< 1024px)
   const [mobileTab, setMobileTab] = useState<MobileTab>('fit');
@@ -405,6 +407,22 @@ export function App() {
       return engine.get_compatible_charges(typeId) as ItemSummary[];
     },
     [engine],
+  );
+
+  // Load live public EVE market prices asynchronously (non-blocking, 60m localStorage cache)
+  useEffect(() => {
+    let active = true;
+    fetchMarketPrices().then((map) => {
+      if (active && map.size > 0) setMarketPrices(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const getPrice = useCallback(
+    (typeId: number): number | undefined => marketPrices.get(typeId),
+    [marketPrices],
   );
 
   const getGroupedCharges = useCallback(
@@ -1471,6 +1489,7 @@ export function App() {
             getMetaVariants={getMetaVariants}
             getCompatibleCharges={getCompatibleCharges}
             getGroupedCharges={getGroupedCharges}
+            getPrice={getPrice}
             additions={{
               activeTab: additionsTab,
               onChangeTab: setAdditionsTab,
@@ -1633,6 +1652,7 @@ export function App() {
 
         <div className="pane-slot pane-slot-right" style={{ width: rightWidth }}>
           <RightPane
+            fit={activeFit}
             stats={stats}
             delta={delta}
             damageProfile={
@@ -1641,6 +1661,7 @@ export function App() {
             onChangeDamageProfile={(profile: DamageProfile) =>
               updateActiveFit((fit) => ({ ...fit, damage_profile: profile }))
             }
+            getPrice={getPrice}
           />
         </div>
       </div>

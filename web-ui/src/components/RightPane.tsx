@@ -1,11 +1,14 @@
 import React from 'react';
-import type { DamageProfile, ShipStats, StatsDelta } from '../types';
+import { formatIsk } from '../esi/marketPrices';
+import type { DamageProfile, FitState, ShipStats, StatsDelta } from '../types';
 
 interface RightPaneProps {
+  fit: FitState | null;
   stats: ShipStats | null;
   delta: StatsDelta | null;
   damageProfile: DamageProfile;
   onChangeDamageProfile: (profile: DamageProfile) => void;
+  getPrice: (typeId: number) => number | undefined;
 }
 
 const DAMAGE_PRESETS: { label: string; profile: DamageProfile }[] = [
@@ -77,10 +80,12 @@ const ResourceBar: React.FC<{
 };
 
 export const RightPane: React.FC<RightPaneProps> = ({
+  fit,
   stats,
   delta,
   damageProfile,
   onChangeDamageProfile,
+  getPrice,
 }) => {
   if (!stats) {
     return (
@@ -92,6 +97,23 @@ export const RightPane: React.FC<RightPaneProps> = ({
 
   const { fitting, offense, defense, capacitor, targeting, navigation, drones } = stats;
   const totalDpsForBar = Math.max(offense.total_dps, 0.001);
+
+  const shipPrice = fit ? (getPrice(fit.ship_type_id) ?? 0) : 0;
+  const fittingsPrice = fit
+    ? fit.modules.reduce((acc, m) => acc + (getPrice(m.type_id) ?? 0), 0)
+    : 0;
+  const dronesPrice = fit
+    ? fit.drones.reduce((acc, d) => acc + (getPrice(d.type_id) ?? 0) * d.quantity, 0) +
+      (fit.fighters ?? []).reduce((acc, f) => acc + (getPrice(f.type_id) ?? 0) * f.quantity, 0)
+    : 0;
+  const cargoPrice = fit
+    ? fit.cargo.reduce((acc, c) => acc + (getPrice(c.type_id) ?? 0) * c.quantity, 0)
+    : 0;
+  const charPrice = fit
+    ? fit.implants.reduce((acc, i) => acc + (getPrice(i.type_id) ?? 0), 0) +
+      fit.boosters.reduce((acc, b) => acc + (getPrice(b.type_id) ?? 0), 0)
+    : 0;
+  const totalPrice = shipPrice + fittingsPrice + dronesPrice + cargoPrice + charPrice;
 
   const activePresetLabel =
     DAMAGE_PRESETS.find(
@@ -364,8 +386,51 @@ export const RightPane: React.FC<RightPaneProps> = ({
               {drones.bandwidth_total} Mbit)
             </span>
           </div>
+          <div className="kv-row">
+            <span>Cargo Hold</span>
+            <span className="mono">
+              {drones.cargo_used_m3.toFixed(0)} / {drones.cargo_total_m3.toFixed(0)} m³
+            </span>
+          </div>
         </div>
       </section>
+
+      {totalPrice > 0 && (
+        <section className="stat-section">
+          <div className="stat-section-head">
+            <h2>Price (Est. ISK)</h2>
+            <span className="mono stat-primary">{formatIsk(totalPrice)} ISK</span>
+          </div>
+          <div className="kv-grid">
+            <div className="kv-row">
+              <span>Ship</span>
+              <span className="mono">{formatIsk(shipPrice) || '0'} ISK</span>
+            </div>
+            <div className="kv-row">
+              <span>Fittings</span>
+              <span className="mono">{formatIsk(fittingsPrice) || '0'} ISK</span>
+            </div>
+            {dronesPrice > 0 && (
+              <div className="kv-row">
+                <span>Drones</span>
+                <span className="mono">{formatIsk(dronesPrice)} ISK</span>
+              </div>
+            )}
+            {cargoPrice > 0 && (
+              <div className="kv-row">
+                <span>Cargo</span>
+                <span className="mono">{formatIsk(cargoPrice)} ISK</span>
+              </div>
+            )}
+            {charPrice > 0 && (
+              <div className="kv-row">
+                <span>Character</span>
+                <span className="mono">{formatIsk(charPrice)} ISK</span>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
     </aside>
   );
 };

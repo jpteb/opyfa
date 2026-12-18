@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { formatCompactNum, formatIsk, formatRange } from '../esi/marketPrices';
 import { AdditionsPane, type AdditionsPaneProps } from './AdditionsPane';
 import type {
   ChargeGroup,
@@ -21,6 +22,7 @@ export type CenterAdditionsHandlers = Omit<
   | 'onResizeStart'
   | 'getItemInfo'
   | 'getGroupedCharges'
+  | 'getPrice'
 >;
 
 interface CenterPaneProps {
@@ -43,6 +45,7 @@ interface CenterPaneProps {
   getMetaVariants: (typeId: number) => ItemSummary[];
   getCompatibleCharges: (typeId: number) => ItemSummary[];
   getGroupedCharges: (typeId: number) => GroupedCharges;
+  getPrice: (typeId: number) => number | undefined;
   additions: CenterAdditionsHandlers;
 }
 
@@ -123,6 +126,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
   getItemInfo,
   getMetaVariants,
   getGroupedCharges,
+  getPrice,
   additions,
 }) => {
   const [selectionAnchor, setSelectionAnchor] = useState<number | null>(null);
@@ -936,10 +940,15 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
           <thead>
             <tr>
               <th className="col-state">State</th>
-              <th className="col-name">Module / Charge</th>
-              <th className="col-num">CPU</th>
-              <th className="col-num">PG</th>
-              <th className="col-num">DPS</th>
+              <th className="col-name">Name</th>
+              <th className="col-num" title="Powergrid Usage (MW)">PG</th>
+              <th className="col-num" title="CPU Usage (tf)">CPU</th>
+              <th className="col-num" title="Capacitor Usage / Injection (GJ/s)">Cap</th>
+              <th className="col-range" title="Optimal + Falloff Range">Range</th>
+              <th className="col-misc" title="Tracking / RAH Resists / Cap Cycle / Neut / Bonus">Misc</th>
+              <th className="col-num" title="Module DPS">DPS</th>
+              <th className="col-num" title="Live EVE Market Price (ISK)">Price</th>
+              <th className="col-ammo" title="Loaded Charge & Capacity">Ammo</th>
               <th className="col-act"></th>
             </tr>
           </thead>
@@ -965,7 +974,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
               return (
                 <React.Fragment key={slot}>
                   <tr className="rack-header-row">
-                    <td colSpan={6}>
+                    <td colSpan={11}>
                       <div className="rack-header-inner">
                         <span className={`slot-dot slot-${slot.toLowerCase()}`}>{short}</span>
                         <span className="rack-title">{label}</span>
@@ -1011,6 +1020,11 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                       mod.mutaplasmid_overrides &&
                       Object.keys(mod.mutaplasmid_overrides).length > 0;
                     const isSpoolWeapon = info?.group_id === 1986;
+                    const capRate = mstat?.cap_rate_gjs ?? 0;
+                    const rangeText =
+                      !unavailable && mstat ? formatRange(mstat.optimal_m, mstat.falloff_m) : '';
+                    const priceVal = getPrice(mod.type_id);
+                    const priceText = formatIsk(priceVal);
 
                     return (
                       <tr
@@ -1054,43 +1068,6 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                               )}
                             </span>
 
-                            {grouped && grouped.groups.length > 0 && !unavailable && (
-                              <select
-                                className="charge-select"
-                                value={mod.charge_type_id ?? ''}
-                                onClick={(e) => e.stopPropagation()}
-                                onChange={(e) => {
-                                  const chargeVal = e.target.value ? Number(e.target.value) : null;
-                                  const targets =
-                                    isSelected && selectedModuleIndices.length > 1
-                                      ? selectedModuleIndices
-                                      : [idx];
-                                  onChangeModulesCharge(targets, chargeVal);
-                                }}
-                                aria-label={`Charge for ${info?.name ?? mod.type_id}`}
-                              >
-                                <option value="">— No Charge —</option>
-                                {grouped.groups.map((grp) =>
-                                  grp.variants.length === 1 ? (
-                                    <option
-                                      key={grp.variants[0].type_id}
-                                      value={grp.variants[0].type_id}
-                                    >
-                                      {grp.variants[0].name}
-                                    </option>
-                                  ) : (
-                                    <optgroup key={grp.label} label={grp.label}>
-                                      {grp.variants.map((c) => (
-                                        <option key={c.type_id} value={c.type_id}>
-                                          {c.name}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                  ),
-                                )}
-                              </select>
-                            )}
-
                             {isSpoolWeapon && !unavailable && (
                               <div
                                 className="spool-inline"
@@ -1116,13 +1093,89 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                           </div>
                         </td>
                         <td className="col-num mono">
-                          {unavailable ? '—' : mstat?.cpu ? mstat.cpu.toFixed(1) : '·'}
+                          {unavailable ? '—' : mstat?.power ? formatCompactNum(mstat.power) : ''}
                         </td>
                         <td className="col-num mono">
-                          {unavailable ? '—' : mstat?.power ? mstat.power.toFixed(1) : '·'}
+                          {unavailable ? '—' : mstat?.cpu ? formatCompactNum(mstat.cpu) : ''}
+                        </td>
+                        <td
+                          className={`col-num mono ${capRate > 0 ? 'text-good' : capRate < 0 ? 'cap-drain-cell' : ''}`}
+                          title={
+                            capRate !== 0
+                              ? `${capRate > 0 ? '+' : ''}${capRate.toFixed(2)} GJ/s`
+                              : undefined
+                          }
+                        >
+                          {unavailable
+                            ? '—'
+                            : Math.abs(capRate) > 0.005
+                              ? `${capRate > 0 ? '+' : ''}${formatCompactNum(capRate)}`
+                              : ''}
+                        </td>
+                        <td className="col-range mono muted">{rangeText}</td>
+                        <td
+                          className="col-misc mono"
+                          title={mstat?.misc_tooltip || undefined}
+                        >
+                          {unavailable ? '' : (mstat?.misc_info ?? '')}
                         </td>
                         <td className="col-num mono">
-                          {unavailable ? '—' : mstat?.dps ? mstat.dps.toFixed(1) : '·'}
+                          {unavailable ? '—' : mstat?.dps ? mstat.dps.toFixed(1) : ''}
+                        </td>
+                        <td
+                          className="col-num mono muted"
+                          title={
+                            priceVal ? `${Math.round(priceVal).toLocaleString()} ISK` : undefined
+                          }
+                        >
+                          {priceText}
+                        </td>
+                        <td className="col-ammo">
+                          {grouped && grouped.groups.length > 0 && !unavailable && (
+                            <div className="ammo-cell" onClick={(e) => e.stopPropagation()}>
+                              <select
+                                className="charge-select"
+                                value={mod.charge_type_id ?? ''}
+                                onChange={(e) => {
+                                  const chargeVal = e.target.value ? Number(e.target.value) : null;
+                                  const targets =
+                                    isSelected && selectedModuleIndices.length > 1
+                                      ? selectedModuleIndices
+                                      : [idx];
+                                  onChangeModulesCharge(targets, chargeVal);
+                                }}
+                                aria-label={`Charge for ${info?.name ?? mod.type_id}`}
+                              >
+                                <option value="">— Empty —</option>
+                                {grouped.groups.map((grp) =>
+                                  grp.variants.length === 1 ? (
+                                    <option
+                                      key={grp.variants[0].type_id}
+                                      value={grp.variants[0].type_id}
+                                    >
+                                      {grp.variants[0].name}
+                                    </option>
+                                  ) : (
+                                    <optgroup key={grp.label} label={grp.label}>
+                                      {grp.variants.map((c) => (
+                                        <option key={c.type_id} value={c.type_id}>
+                                          {c.name}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  ),
+                                )}
+                              </select>
+                              {mod.charge_type_id && mstat && mstat.charge_count > 0 && (
+                                <span
+                                  className="charge-count mono muted"
+                                  title={`${mstat.charge_count} charges loaded`}
+                                >
+                                  ({mstat.charge_count})
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="col-act">
                           <button
@@ -1176,7 +1229,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                       <td className="col-state">
                         <span className="empty-dash">—</span>
                       </td>
-                      <td colSpan={5} className="muted">
+                      <td colSpan={10} className="muted">
                         Empty {slot} Slot
                       </td>
                     </tr>
@@ -1199,6 +1252,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
         onResizeStart={startResizeAdditions}
         getItemInfo={getItemInfo}
         getGroupedCharges={getGroupedCharges}
+        getPrice={getPrice}
         {...additions}
       />
 
