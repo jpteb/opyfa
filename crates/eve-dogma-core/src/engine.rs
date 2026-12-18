@@ -958,6 +958,118 @@ impl DogmaEngine {
                         }
                         continue;
                     }
+                    // CCP hardcodes several skill bonus effects in the game server rather than
+                    // serializing them in `dogmaEffects.modifierInfo`:
+                    // - 660/661/662/668: Missile skill EM/Exp/Kin/Therm damage % bonus
+                    // - 1730: Drone Operation / Drone Specialization damage % bonus
+                    // - 1851: Missile Specialization ROF % bonus (`selfRof`)
+                    // - 848: Cloaking skill targeting delay % bonus
+                    if is_skill {
+                        let skill_bonus = |attr_id: u32| -> f64 {
+                            let mut v = source.attr(&self.sde, attr_id);
+                            if !skill_has_native_scaling {
+                                v *= skill_level_mult;
+                            }
+                            v
+                        };
+                        match effect_id {
+                            660 | 661 | 662 | 668 => {
+                                let dst_attr = match effect_id {
+                                    660 => attrs::EM_DAMAGE,
+                                    661 => attrs::EXPLOSIVE_DAMAGE,
+                                    662 => attrs::KINETIC_DAMAGE,
+                                    _ => attrs::THERMAL_DAMAGE,
+                                };
+                                let val = skill_bonus(attrs::DAMAGE_MULTIPLIER_BONUS);
+                                if val.abs() > 1e-9 {
+                                    for target in self.resolve_modifier_targets(
+                                        source,
+                                        ModifierDomain::Char,
+                                        ModifierFunc::OwnerRequiredSkillModifier,
+                                        None,
+                                        Some(source.type_id),
+                                        nodes,
+                                    ) {
+                                        pending.push(PendingModifier {
+                                            target,
+                                            modified_attr: dst_attr,
+                                            op: ModifierOp::PostPercent,
+                                            value: val,
+                                            stacking_exempt: true,
+                                        });
+                                    }
+                                }
+                                continue;
+                            }
+                            1730 => {
+                                let val = skill_bonus(attrs::DAMAGE_MULTIPLIER_BONUS);
+                                if val.abs() > 1e-9 {
+                                    for target in self.resolve_modifier_targets(
+                                        source,
+                                        ModifierDomain::Char,
+                                        ModifierFunc::OwnerRequiredSkillModifier,
+                                        None,
+                                        Some(source.type_id),
+                                        nodes,
+                                    ) {
+                                        pending.push(PendingModifier {
+                                            target,
+                                            modified_attr: attrs::DAMAGE_MULTIPLIER,
+                                            op: ModifierOp::PostPercent,
+                                            value: val,
+                                            stacking_exempt: true,
+                                        });
+                                    }
+                                }
+                                continue;
+                            }
+                            1851 => {
+                                let val = skill_bonus(attrs::ROF_BONUS);
+                                if val.abs() > 1e-9 {
+                                    for target in self.resolve_modifier_targets(
+                                        source,
+                                        ModifierDomain::Ship,
+                                        ModifierFunc::LocationRequiredSkillModifier,
+                                        None,
+                                        Some(source.type_id),
+                                        nodes,
+                                    ) {
+                                        pending.push(PendingModifier {
+                                            target,
+                                            modified_attr: attrs::SPEED,
+                                            op: ModifierOp::PostPercent,
+                                            value: val,
+                                            stacking_exempt: true,
+                                        });
+                                    }
+                                }
+                                continue;
+                            }
+                            848 => {
+                                let val = skill_bonus(attrs::CLOAKING_TARGETING_DELAY_BONUS);
+                                if val.abs() > 1e-9 {
+                                    for target in self.resolve_modifier_targets(
+                                        source,
+                                        ModifierDomain::Ship,
+                                        ModifierFunc::LocationRequiredSkillModifier,
+                                        None,
+                                        Some(source.type_id),
+                                        nodes,
+                                    ) {
+                                        pending.push(PendingModifier {
+                                            target,
+                                            modified_attr: attrs::CLOAKING_TARGETING_DELAY,
+                                            op: ModifierOp::PostPercent,
+                                            value: val,
+                                            stacking_exempt: true,
+                                        });
+                                    }
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
                 }
 
                 for m in &effect.modifiers {
@@ -1303,21 +1415,66 @@ impl DogmaEngine {
                 .map(|a| a.stackable)
                 .unwrap_or(true);
 
+            let apply_mul_factors = |val: &mut f64, items: Vec<(f64, bool)>| {
+                let mut exempt_factors = Vec::new();
+                let mut penalized_pos = Vec::new(); // factor > 1.0
+                let mut penalized_neg = Vec::new(); // factor < 1.0
+
+                for (factor, is_exempt) in items {
+                    if (factor - 1.0).abs() < 1e-12 {
+                        continue;
+                    }
+                    if stackable || is_exempt {
+                        exempt_factors.push(factor);
+                    } else if factor > 1.0 {
+                        penalized_pos.push(factor);
+                    } else {
+                        penalized_neg.push(factor);
+                    }
+                }
+
+                for f in exempt_factors {
+                    *val *= f;
+                }
+
+                // Sort positive factors descending (strongest bonus first)
+                penalized_pos
+                    .sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+                for (n, f) in penalized_pos.into_iter().enumerate() {
+                    let eff = (-((n as f64) / STACKING_CONSTANT).powi(2)).exp();
+                    *val *= 1.0 + (f - 1.0) * eff;
+                }
+
+                // Sort negative factors ascending (strongest reduction / lowest factor first)
+                penalized_neg
+                    .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                for (n, f) in penalized_neg.into_iter().enumerate() {
+                    let eff = (-((n as f64) / STACKING_CONSTANT).powi(2)).exp();
+                    *val *= 1.0 + (f - 1.0) * eff;
+                }
+            };
+
             // Strict EVE operation order:
             // 1. PreAssign
             for m in mods.iter().filter(|m| m.op == ModifierOp::PreAssign) {
                 val = m.value;
             }
-            // 2. PreMul
-            for m in mods.iter().filter(|m| m.op == ModifierOp::PreMul) {
-                val *= m.value;
-            }
-            // 3. PreDiv
-            for m in mods.iter().filter(|m| m.op == ModifierOp::PreDiv) {
-                if m.value.abs() > 1e-12 {
-                    val /= m.value;
-                }
-            }
+            // 2-3. PreMul / PreDiv (with EVE stacking penalty if !stackable, e.g. BCS missileDamageMultiplier)
+            let pre_factors: Vec<(f64, bool)> = mods
+                .iter()
+                .filter_map(|m| match m.op {
+                    ModifierOp::PreMul => Some((m.value, m.stacking_exempt)),
+                    ModifierOp::PreDiv => {
+                        if m.value.abs() > 1e-12 {
+                            Some((1.0 / m.value, m.stacking_exempt))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                })
+                .collect();
+            apply_mul_factors(&mut val, pre_factors);
             // 4. ModAdd
             for m in mods.iter().filter(|m| m.op == ModifierOp::ModAdd) {
                 val += m.value;
@@ -1328,54 +1485,26 @@ impl DogmaEngine {
             }
 
             // 6. PostMul / PostDiv / PostPercent (with EVE stacking penalty if !stackable)
-            let mut exempt_factors = Vec::new();
-            let mut penalized_pos = Vec::new(); // factor > 1.0
-            let mut penalized_neg = Vec::new(); // factor < 1.0
-
-            for m in mods.iter().filter(|m| m.op.is_stacking_candidate()) {
-                let factor = match m.op {
-                    ModifierOp::PostMul => m.value,
-                    ModifierOp::PostDiv => {
-                        if m.value.abs() > 1e-12 {
-                            1.0 / m.value
-                        } else {
-                            1.0
+            let post_factors: Vec<(f64, bool)> = mods
+                .iter()
+                .filter(|m| m.op.is_stacking_candidate())
+                .map(|m| {
+                    let factor = match m.op {
+                        ModifierOp::PostMul => m.value,
+                        ModifierOp::PostDiv => {
+                            if m.value.abs() > 1e-12 {
+                                1.0 / m.value
+                            } else {
+                                1.0
+                            }
                         }
-                    }
-                    ModifierOp::PostPercent => 1.0 + m.value / 100.0,
-                    _ => 1.0,
-                };
-
-                if (factor - 1.0).abs() < 1e-12 {
-                    continue;
-                }
-
-                if stackable || m.stacking_exempt {
-                    exempt_factors.push(factor);
-                } else if factor > 1.0 {
-                    penalized_pos.push(factor);
-                } else {
-                    penalized_neg.push(factor);
-                }
-            }
-
-            for f in exempt_factors {
-                val *= f;
-            }
-
-            // Sort positive factors descending (strongest bonus first)
-            penalized_pos.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-            for (n, f) in penalized_pos.into_iter().enumerate() {
-                let eff = (-((n as f64) / STACKING_CONSTANT).powi(2)).exp();
-                val *= 1.0 + (f - 1.0) * eff;
-            }
-
-            // Sort negative factors ascending (strongest reduction / lowest factor first)
-            penalized_neg.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            for (n, f) in penalized_neg.into_iter().enumerate() {
-                let eff = (-((n as f64) / STACKING_CONSTANT).powi(2)).exp();
-                val *= 1.0 + (f - 1.0) * eff;
-            }
+                        ModifierOp::PostPercent => 1.0 + m.value / 100.0,
+                        _ => 1.0,
+                    };
+                    (factor, m.stacking_exempt)
+                })
+                .collect();
+            apply_mul_factors(&mut val, post_factors);
 
             // 7. PostAssign
             for m in mods.iter().filter(|m| m.op == ModifierOp::PostAssign) {
@@ -1685,6 +1814,12 @@ impl DogmaEngine {
                 let mut dmg_mult = if is_turret {
                     let dm = node.attr(&self.sde, attrs::DAMAGE_MULTIPLIER);
                     if dm > 0.0 { dm } else { 1.0 }
+                } else if is_launcher {
+                    let mdm = nodes
+                        .get(&NodeId::Char)
+                        .map(|c| c.attr(&self.sde, attrs::MISSILE_DAMAGE_MULTIPLIER))
+                        .unwrap_or(1.0);
+                    if mdm > 0.0 { mdm } else { 1.0 }
                 } else {
                     1.0
                 };

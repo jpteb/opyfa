@@ -155,7 +155,12 @@ pub mod attrs {
     pub const FALLOFF: u32 = 158;
     pub const TRACKING_SPEED: u32 = 160;
     pub const SPEED_MULTIPLIER: u32 = 204; // Weapon ROF multiplier on BCS/Gyrostab/MagStab/Heat Sink
+    pub const MISSILE_DAMAGE_MULTIPLIER: u32 = 212; // Char-level missile damage multiplier (modified by BCS)
     pub const EXPLOSION_DELAY: u32 = 281; // Missile flight time in ms
+    pub const DAMAGE_MULTIPLIER_BONUS: u32 = 292; // Skill/booster damage % bonus
+    pub const ROF_BONUS: u32 = 293; // Skill ROF % bonus
+    pub const CLOAKING_TARGETING_DELAY: u32 = 560; // Cloak targeting delay in ms
+    pub const CLOAKING_TARGETING_DELAY_BONUS: u32 = 619; // Cloaking skill delay % bonus
     pub const AOE_VELOCITY: u32 = 653; // Missile explosion velocity in m/s
     pub const AOE_CLOUD_SIZE: u32 = 654; // Missile explosion radius in m
     pub const FALLOFF_MULTIPLIER: u32 = 517;

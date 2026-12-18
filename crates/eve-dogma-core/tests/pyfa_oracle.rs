@@ -783,5 +783,67 @@ fn verify_prop_modules_affect_mass_align_and_sig_radius_with_plates() {
     );
 }
 
+#[test]
+fn verify_naga_navy_issue_torpedo_dps_matches_pyfa() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web-ui/public/sde/sde-3857798.bin.zst");
+    if !path.exists() {
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let sde = SdeBundle::from_zstd_bytes(&bytes).unwrap();
+    let name_idx = sde.build_name_index();
+    let bla2_id = name_idx["medium bay loading accelerator ii"];
+    let engine = DogmaEngine::new(sde);
+
+    let mk = |tid: u32, slot: SlotType, state: ModuleState, cid: Option<u32>| FittedModule {
+        type_id: tid,
+        slot,
+        state,
+        charge_type_id: cid,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    };
+
+    // [Naga Navy Issue, Bash Alt]
+    let mut fit = FitState::new(95630, "Bash Alt");
+    fit.modules = vec![
+        // Lows: 3x Ballistic Control System II
+        mk(22291, SlotType::Low, ModuleState::Online, None),
+        mk(22291, SlotType::Low, ModuleState::Online, None),
+        mk(22291, SlotType::Low, ModuleState::Online, None),
+        // Highs: 6x Torpedo Launcher II (Scourge Rage Torpedo) + Prototype Cloaking Device I
+        mk(2420, SlotType::High, ModuleState::Active, Some(24521)),
+        mk(2420, SlotType::High, ModuleState::Active, Some(24521)),
+        mk(2420, SlotType::High, ModuleState::Active, Some(24521)),
+        mk(2420, SlotType::High, ModuleState::Active, Some(24521)),
+        mk(2420, SlotType::High, ModuleState::Active, Some(24521)),
+        mk(2420, SlotType::High, ModuleState::Active, Some(24521)),
+        mk(11370, SlotType::High, ModuleState::Online, None),
+        // Rig: Medium Bay Loading Accelerator II
+        mk(bla2_id, SlotType::Rig, ModuleState::Online, None),
+    ];
+    fit.boosters = vec![eve_dogma_core::FittedAugmentation {
+        type_id: 45998, // Agency 'Pyrolancea' DB3 Dose I
+        active: true,
+    }];
+
+    let stats = engine.calculate(&fit);
+    println!(
+        "Naga Navy Issue Bash Alt DPS = {:.2}, Volley = {:.2}, Cycle = {:.4}s",
+        stats.offense.total_dps,
+        stats.offense.total_volley,
+        stats.module_stats[3].cycle_time_s
+    );
+    assert!(
+        (stats.offense.total_dps - 1612.48).abs() < 2.0,
+        "Naga Navy Issue DPS should match Pyfa (~1612 DPS), got {:.2}",
+        stats.offense.total_dps
+    );
+}
+
+
 
 
