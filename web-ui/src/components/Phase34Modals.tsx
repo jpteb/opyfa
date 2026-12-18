@@ -6,6 +6,7 @@ import {
   GAMEPLAY_ESI_SCOPES,
   type EveSsoSession,
 } from '../esi/eveSsoPkce';
+import { formatIsk } from '../esi/marketPrices';
 import type { CloudSyncConfig } from '../storage/StorageProvider';
 import type { FitState, SdeManifest, ShipStats } from '../types';
 
@@ -24,19 +25,123 @@ interface CompareFitsModalProps {
   loadEngineForBuild: (build: number) => Promise<WasmDogmaEngine | null>;
   calculateFitWithEngine: (eng: WasmDogmaEngine, fit: FitState) => ShipStats | null;
   getShipName: (typeId: number) => string;
+  getItemName: (typeId: number) => string | null;
+  getPrice: (typeId: number) => number | undefined;
   onOpenOlderSdeForSide: (side: 'left' | 'right') => void;
   onClose: () => void;
 }
 
 const LOAD_OLDER_SDE_VALUE = '__load_older_sde__';
 
+type DefenseLayerKey = 'shield' | 'armor' | 'hull';
+type ResistTone = 'em' | 'therm' | 'kin' | 'exp';
+
 interface CompareRow {
+  key: string;
   label: string;
   a: number;
   b: number;
   fmt: (v: number) => string;
+  fmtDiff?: (diff: number) => string;
+  showRelPct?: boolean;
   invertGood?: boolean;
+  layerKey?: DefenseLayerKey;
+  subResist?: ResistTone;
+  isIskRow?: boolean;
 }
+
+function estimateFitIsk(
+  fit: FitState | null,
+  getPrice: (typeId: number) => number | undefined,
+): number {
+  if (!fit) return 0;
+  const shipPrice = getPrice(fit.ship_type_id) ?? 0;
+  const fittingsPrice = fit.modules.reduce((acc, m) => acc + (getPrice(m.type_id) ?? 0), 0);
+  const dronesPrice =
+    fit.drones.reduce((acc, d) => acc + (getPrice(d.type_id) ?? 0) * d.quantity, 0) +
+    (fit.fighters ?? []).reduce((acc, f) => acc + (getPrice(f.type_id) ?? 0) * f.quantity, 0);
+  const cargoPrice = fit.cargo.reduce((acc, c) => acc + (getPrice(c.type_id) ?? 0) * c.quantity, 0);
+  const implantsPrice = fit.implants.reduce((acc, i) => acc + (getPrice(i.type_id) ?? 0), 0);
+  const boostersPrice = fit.boosters.reduce((acc, b) => acc + (getPrice(b.type_id) ?? 0), 0);
+  return shipPrice + fittingsPrice + dronesPrice + cargoPrice + implantsPrice + boostersPrice;
+}
+
+function collectFitIssues(
+  stats: ShipStats | null,
+  getItemName: (typeId: number) => string | null,
+): string[] {
+  if (!stats) return [];
+  const issues: string[] = [];
+  for (const w of stats.warnings) {
+    if (w.kind === 'MissingHull') {
+      const name = getItemName(w.type_id);
+      issues.push(
+        name
+          ? `Ship hull unavailable in SDE: ${name} (#${w.type_id})`
+          : w.message,
+      );
+    } else if (w.kind === 'MissingType') {
+      const name = getItemName(w.type_id);
+      issues.push(
+        name
+          ? `Missing ${w.slot.toLowerCase()} item in SDE: ${name} (#${w.type_id})`
+          : w.message,
+      );
+    } else if (w.kind === 'ResourceExceeded') {
+      const isInt =
+        Number.isInteger(w.used) &&
+        Number.isInteger(w.output) &&
+        (w.resource.includes('Slot') || w.resource.includes('Hardpoint'));
+      issues.push(
+        isInt
+          ? `${w.resource} exceeded (${w.used} / ${w.output})`
+          : `${w.resource} exceeded (${w.used.toFixed(1)} / ${w.output.toFixed(1)})`,
+      );
+    }
+  }
+  if (stats.drones.bandwidth_used > stats.drones.bandwidth_total + 1e-6) {
+    issues.push(
+      `Drone bandwidth exceeded (${stats.drones.bandwidth_used.toFixed(0)} / ${stats.drones.bandwidth_total.toFixed(0)} Mbit/s)`,
+    );
+  }
+  if (stats.drones.bay_used_m3 > stats.drones.bay_total_m3 + 1e-6) {
+    issues.push(
+      `Drone bay exceeded (${stats.drones.bay_used_m3.toFixed(1)} / ${stats.drones.bay_total_m3.toFixed(1)} m³)`,
+    );
+  }
+  if (stats.drones.active_drones > stats.drones.max_active_drones) {
+    issues.push(
+      `Active drones exceeded (${stats.drones.active_drones} / ${stats.drones.max_active_drones})`,
+    );
+  }
+  return issues;
+}
+
+const SideWarningBadge: React.FC<{
+  issues: string[];
+  align?: 'left' | 'right';
+}> = ({ issues, align = 'left' }) => {
+  if (issues.length === 0) return null;
+  const summary = issues.length === 1 ? '1 issue' : `${issues.length} issues`;
+  return (
+    <span
+      className={`compare-warn-wrap compare-warn-${align}`}
+      tabIndex={0}
+      aria-label={`Fit compatibility warnings: ${issues.join('; ')}`}
+      title={issues.join('\n')}
+    >
+      <span className="compare-warn-badge">⚠ {summary}</span>
+      <div className="compare-warn-popover" role="tooltip">
+        <div className="compare-warn-popover-title">SDE / Fitting Warnings</div>
+        <ul>
+          {issues.map((msg, i) => (
+            <li key={i}>{msg}</li>
+          ))}
+        </ul>
+      </div>
+    </span>
+  );
+};
 
 export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
   fits,
@@ -49,6 +154,8 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
   loadEngineForBuild,
   calculateFitWithEngine,
   getShipName,
+  getItemName,
+  getPrice,
   onOpenOlderSdeForSide,
   onClose,
 }) => {
@@ -70,6 +177,11 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
   const [rightBuild, setRightBuild] = useState<number>(() =>
     resolveFitDefaultBuild(initialRightFit),
   );
+  const [expandedLayers, setExpandedLayers] = useState<Record<DefenseLayerKey, boolean>>({
+    shield: false,
+    armor: false,
+    hull: false,
+  });
 
   // Sync if user installed an older SDE via "+ Load older SDE…" from inside this modal
   useEffect(() => {
@@ -137,6 +249,12 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
     [fitB, engineB, calculateFitWithEngine],
   );
 
+  const issuesA = useMemo(() => collectFitIssues(statsA, getItemName), [statsA, getItemName]);
+  const issuesB = useMemo(() => collectFitIssues(statsB, getItemName), [statsB, getItemName]);
+
+  const iskA = useMemo(() => estimateFitIsk(fitA, getPrice), [fitA, getPrice]);
+  const iskB = useMemo(() => estimateFitIsk(fitB, getPrice), [fitB, getPrice]);
+
   const labelForBuild = (build: number): string => {
     const entry = manifest?.builds.find((b) => b.build === build);
     return entry ? entry.release_date || entry.label : `#${build}`;
@@ -151,39 +269,100 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
     }
   };
 
+  const toggleLayer = (layer: DefenseLayerKey) => {
+    setExpandedLayers((prev) => ({ ...prev, [layer]: !prev[layer] }));
+  };
+
   const rows: CompareRow[] = useMemo(() => {
     if (!statsA || !statsB) return [];
     const n1 = (v: number) => v.toFixed(1);
     const n0 = (v: number) => Math.round(v).toLocaleString();
+    const pctFmt = (v: number) => `${(v * 100).toFixed(1)}%`;
+    const pctDiffFmt = (d: number) => `${d > 0 ? '+' : ''}${(d * 100).toFixed(1)}%`;
+    const iskFmt = (v: number) => (v > 0 ? `${formatIsk(v)} ISK` : '—');
+    const iskDiffFmt = (d: number) => `${d > 0 ? '+' : '-'}${formatIsk(Math.abs(d))} ISK`;
+
     const list: CompareRow[] = [
-      { label: 'Total DPS', a: statsA.offense.total_dps, b: statsB.offense.total_dps, fmt: n1 },
-      { label: 'Volley / Alpha', a: statsA.offense.total_volley, b: statsB.offense.total_volley, fmt: n0 },
+      { key: 'dps', label: 'Total DPS', a: statsA.offense.total_dps, b: statsB.offense.total_dps, fmt: n1 },
+      { key: 'volley', label: 'Volley / Alpha', a: statsA.offense.total_volley, b: statsB.offense.total_volley, fmt: n0 },
     ];
     const mineA = statsA.mining?.total_yield_m3s ?? 0;
     const mineB = statsB.mining?.total_yield_m3s ?? 0;
     if (mineA > 0 || mineB > 0) {
-      list.push({ label: 'Mining Yield (m³/s)', a: mineA, b: mineB, fmt: n1 });
+      list.push({ key: 'mining', label: 'Mining Yield (m³/s)', a: mineA, b: mineB, fmt: n1 });
     }
+
+    list.push({
+      key: 'ehp',
+      label: 'Total EHP',
+      a: statsA.defense.total_ehp,
+      b: statsB.defense.total_ehp,
+      fmt: n0,
+    });
+
+    const pushLayer = (layerKey: DefenseLayerKey, label: string) => {
+      const layA = statsA.defense[layerKey];
+      const layB = statsB.defense[layerKey];
+      list.push({
+        key: `${layerKey}-ehp`,
+        label,
+        a: layA.ehp,
+        b: layB.ehp,
+        fmt: n0,
+        layerKey,
+      });
+      if (expandedLayers[layerKey]) {
+        const resists: { k: keyof typeof layA.resists; name: string; tone: ResistTone }[] = [
+          { k: 'em', name: 'EM Resist', tone: 'em' },
+          { k: 'thermal', name: 'Thermal Resist', tone: 'therm' },
+          { k: 'kinetic', name: 'Kinetic Resist', tone: 'kin' },
+          { k: 'explosive', name: 'Explosive Resist', tone: 'exp' },
+        ];
+        for (const r of resists) {
+          list.push({
+            key: `${layerKey}-${r.k}`,
+            label: r.name,
+            a: layA.resists[r.k],
+            b: layB.resists[r.k],
+            fmt: pctFmt,
+            fmtDiff: pctDiffFmt,
+            showRelPct: false,
+            subResist: r.tone,
+          });
+        }
+      }
+    };
+
+    pushLayer('shield', 'Shield EHP');
+    pushLayer('armor', 'Armor EHP');
+    pushLayer('hull', 'Hull EHP');
+
     list.push(
-      { label: 'Total EHP', a: statsA.defense.total_ehp, b: statsB.defense.total_ehp, fmt: n0 },
-      { label: 'Shield EHP', a: statsA.defense.shield.ehp, b: statsB.defense.shield.ehp, fmt: n0 },
-      { label: 'Armor EHP', a: statsA.defense.armor.ehp, b: statsB.defense.armor.ehp, fmt: n0 },
-      { label: 'Hull EHP', a: statsA.defense.hull.ehp, b: statsB.defense.hull.ehp, fmt: n0 },
-      { label: 'Total Tank (EHP/s)', a: statsA.defense.total_tank_ehps, b: statsB.defense.total_tank_ehps, fmt: n1 },
-      { label: 'Cap Capacity (GJ)', a: statsA.capacitor.capacity, b: statsB.capacitor.capacity, fmt: n0 },
-      { label: 'Cap Peak Delta (GJ/s)', a: statsA.capacitor.peak_delta_gjs, b: statsB.capacitor.peak_delta_gjs, fmt: n1 },
-      { label: 'Max Velocity (m/s)', a: statsA.navigation.max_velocity_ms, b: statsB.navigation.max_velocity_ms, fmt: n0 },
-      { label: 'Align Time (s)', a: statsA.navigation.align_time_s, b: statsB.navigation.align_time_s, fmt: (v) => `${v.toFixed(2)}s`, invertGood: true },
-      { label: 'Signature Radius (m)', a: statsA.navigation.signature_radius_m, b: statsB.navigation.signature_radius_m, fmt: n0, invertGood: true },
-      { label: 'Lock Range (km)', a: statsA.targeting.max_target_range_m / 1000, b: statsB.targeting.max_target_range_m / 1000, fmt: n1 },
-      { label: 'Scan Resolution (mm)', a: statsA.targeting.scan_resolution_mm, b: statsB.targeting.scan_resolution_mm, fmt: n0 },
-      { label: 'CPU Used (tf)', a: statsA.fitting.cpu_used, b: statsB.fitting.cpu_used, fmt: n1, invertGood: true },
-      { label: 'CPU Output (tf)', a: statsA.fitting.cpu_output, b: statsB.fitting.cpu_output, fmt: n1 },
-      { label: 'Powergrid Used (MW)', a: statsA.fitting.power_used, b: statsB.fitting.power_used, fmt: n1, invertGood: true },
-      { label: 'Powergrid Output (MW)', a: statsA.fitting.power_output, b: statsB.fitting.power_output, fmt: n1 },
+      { key: 'tank', label: 'Total Tank (EHP/s)', a: statsA.defense.total_tank_ehps, b: statsB.defense.total_tank_ehps, fmt: n1 },
+      { key: 'cap-cap', label: 'Cap Capacity (GJ)', a: statsA.capacitor.capacity, b: statsB.capacitor.capacity, fmt: n0 },
+      { key: 'cap-delta', label: 'Cap Peak Delta (GJ/s)', a: statsA.capacitor.peak_delta_gjs, b: statsB.capacitor.peak_delta_gjs, fmt: n1 },
+      { key: 'vel', label: 'Max Velocity (m/s)', a: statsA.navigation.max_velocity_ms, b: statsB.navigation.max_velocity_ms, fmt: n0 },
+      { key: 'align', label: 'Align Time (s)', a: statsA.navigation.align_time_s, b: statsB.navigation.align_time_s, fmt: (v) => `${v.toFixed(2)}s`, invertGood: true },
+      { key: 'sig', label: 'Signature Radius (m)', a: statsA.navigation.signature_radius_m, b: statsB.navigation.signature_radius_m, fmt: n0, invertGood: true },
+      { key: 'lock', label: 'Lock Range (km)', a: statsA.targeting.max_target_range_m / 1000, b: statsB.targeting.max_target_range_m / 1000, fmt: n1 },
+      { key: 'scan', label: 'Scan Resolution (mm)', a: statsA.targeting.scan_resolution_mm, b: statsB.targeting.scan_resolution_mm, fmt: n0 },
+      { key: 'cpu-u', label: 'CPU Used (tf)', a: statsA.fitting.cpu_used, b: statsB.fitting.cpu_used, fmt: n1, invertGood: true },
+      { key: 'cpu-o', label: 'CPU Output (tf)', a: statsA.fitting.cpu_output, b: statsB.fitting.cpu_output, fmt: n1 },
+      { key: 'pg-u', label: 'Powergrid Used (MW)', a: statsA.fitting.power_used, b: statsB.fitting.power_used, fmt: n1, invertGood: true },
+      { key: 'pg-o', label: 'Powergrid Output (MW)', a: statsA.fitting.power_output, b: statsB.fitting.power_output, fmt: n1 },
+      {
+        key: 'isk',
+        label: 'Estimated ISK',
+        a: iskA,
+        b: iskB,
+        fmt: iskFmt,
+        fmtDiff: iskDiffFmt,
+        invertGood: true,
+        isIskRow: true,
+      },
     );
     return list;
-  }, [statsA, statsB]);
+  }, [statsA, statsB, expandedLayers, iskA, iskB]);
 
   const isLoading = loadingA || loadingB;
 
@@ -216,9 +395,14 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
         </div>
 
         <div className="compare-pickers">
-          <div className="compare-side-card">
-            <label className="compare-picker">
-              <span className="muted">Baseline (Fit A)</span>
+          <div className={`compare-side-card ${issuesA.length > 0 ? 'compare-side-warn' : ''}`}>
+            <div className="compare-picker">
+              <div className="compare-picker-head">
+                <label className="muted" htmlFor="compare-fit-a">
+                  Baseline (Fit A)
+                </label>
+                <SideWarningBadge issues={issuesA} align="left" />
+              </div>
               <select
                 id="compare-fit-a"
                 className="toolbar-select"
@@ -238,7 +422,7 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
                   </option>
                 ))}
               </select>
-            </label>
+            </div>
             {manifest && (
               <label className="compare-picker">
                 <span className="muted">SDE</span>
@@ -266,9 +450,14 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
             )}
           </div>
 
-          <div className="compare-side-card">
-            <label className="compare-picker">
-              <span className="muted">Candidate (Fit B)</span>
+          <div className={`compare-side-card ${issuesB.length > 0 ? 'compare-side-warn' : ''}`}>
+            <div className="compare-picker">
+              <div className="compare-picker-head">
+                <label className="muted" htmlFor="compare-fit-b">
+                  Candidate (Fit B)
+                </label>
+                <SideWarningBadge issues={issuesB} align="right" />
+              </div>
               <select
                 id="compare-fit-b"
                 className="toolbar-select"
@@ -292,7 +481,7 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
                   </option>
                 ))}
               </select>
-            </label>
+            </div>
             {manifest && (
               <label className="compare-picker">
                 <span className="muted">SDE</span>
@@ -332,9 +521,19 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
                 <tr>
                   <th>Metric</th>
                   <th>
+                    {issuesA.length > 0 && (
+                      <span className="cmp-th-warn" title={issuesA.join('\n')}>
+                        ⚠{' '}
+                      </span>
+                    )}
                     A · {labelForBuild(leftBuild)}
                   </th>
                   <th>
+                    {issuesB.length > 0 && (
+                      <span className="cmp-th-warn" title={issuesB.join('\n')}>
+                        ⚠{' '}
+                      </span>
+                    )}
                     B · {labelForBuild(rightBuild)}
                   </th>
                   <th>Delta (B − A)</th>
@@ -343,18 +542,53 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
               <tbody>
                 {rows.map((r) => {
                   const diff = r.b - r.a;
-                  const pct = Math.abs(r.a) > 1e-6 ? (diff / r.a) * 100 : null;
-                  const isGood = r.invertGood ? diff < -0.01 : diff > 0.01;
-                  const isBad = r.invertGood ? diff > 0.01 : diff < -0.01;
+                  const threshold = r.subResist ? 0.0005 : 0.01;
+                  const hasDiff = Math.abs(diff) >= threshold;
+                  const showRelPct = r.showRelPct !== false;
+                  const pct = showRelPct && Math.abs(r.a) > 1e-6 ? (diff / r.a) * 100 : null;
+                  const isGood = r.invertGood ? diff <= -threshold : diff >= threshold;
+                  const isBad = r.invertGood ? diff >= threshold : diff <= -threshold;
+                  const formattedDiff = !hasDiff
+                    ? '—'
+                    : r.fmtDiff
+                      ? `${r.fmtDiff(diff)}${pct !== null ? ` (${pct > 0 ? '+' : ''}${pct.toFixed(1)}%)` : ''}`
+                      : `${diff > 0 ? '+' : ''}${r.fmt(diff)}${pct !== null ? ` (${pct > 0 ? '+' : ''}${pct.toFixed(1)}%)` : ''}`;
+
+                  const isCollapsible = Boolean(r.layerKey);
+                  const isExpanded = r.layerKey ? expandedLayers[r.layerKey] : false;
+
                   return (
-                    <tr key={r.label}>
-                      <td className="cmp-label">{r.label}</td>
+                    <tr
+                      key={r.key}
+                      className={[
+                        isCollapsible ? 'cmp-layer-row' : '',
+                        r.subResist ? 'cmp-sub-row' : '',
+                        r.isIskRow ? 'cmp-isk-row' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                      onClick={r.layerKey ? () => toggleLayer(r.layerKey!) : undefined}
+                      title={
+                        r.layerKey
+                          ? `Click to ${isExpanded ? 'hide' : 'show'} ${r.layerKey} resistances`
+                          : undefined
+                      }
+                    >
+                      <td className={`cmp-label ${r.subResist ? 'cmp-sub-label' : ''}`}>
+                        {r.layerKey && (
+                          <span className="cmp-chevron" aria-hidden="true">
+                            {isExpanded ? '▾' : '▸'}
+                          </span>
+                        )}
+                        {r.subResist && (
+                          <span className={`cmp-resist-dot dot-${r.subResist}`} aria-hidden="true" />
+                        )}
+                        {r.label}
+                      </td>
                       <td>{r.fmt(r.a)}</td>
                       <td>{r.fmt(r.b)}</td>
                       <td className={isGood ? 'delta-pos' : isBad ? 'delta-neg' : 'muted'}>
-                        {Math.abs(diff) < 0.01
-                          ? '—'
-                          : `${diff > 0 ? '+' : ''}${r.fmt(diff)}${pct !== null ? ` (${pct > 0 ? '+' : ''}${pct.toFixed(1)}%)` : ''}`}
+                        {formattedDiff}
                       </td>
                     </tr>
                   );

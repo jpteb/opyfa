@@ -2539,6 +2539,8 @@ export function App() {
           loadEngineForBuild={loadEngineForBuild}
           calculateFitWithEngine={calculateFitWithEngine}
           getShipName={getShipName}
+          getItemName={(typeId) => getItemInfo(typeId)?.name ?? null}
+          getPrice={getPrice}
           onOpenOlderSdeForSide={(side) => {
             setOlderSdeTarget(side === 'left' ? 'compare-left' : 'compare-right');
             setOlderSdeError(null);
