@@ -50,6 +50,10 @@ pub mod groups {
     pub const PROPULSION_MODULE: u32 = 46;
     pub const CLOAKING_DEVICE: u32 = 330;
     pub const COMMAND_BURST: u32 = 1770;
+    pub const WARP_SCRAMBLER: u32 = 52;
+    pub const STASIS_WEB: u32 = 65;
+    pub const WARP_DISRUPT_FIELD_GENERATOR: u32 = 899;
+    pub const STASIS_GRAPPLER: u32 = 1672;
 }
 
 /// Well-known EVE Dogma Attribute IDs (CCP SDE IDs).
@@ -139,6 +143,10 @@ pub mod attrs {
     pub const DAMAGE_MULTIPLIER: u32 = 64;
     pub const DURATION: u32 = 73; // Cycle time in ms
     pub const EMP_FIELD_RANGE: u32 = 99; // Smartbomb range in m
+    pub const WARP_SCRAMBLE_RANGE: u32 = 103; // HIC bubble / warp disruption field range in m
+    pub const WARP_SCRAMBLE_STRENGTH: u32 = 105; // Warp disruptor / scrambler strength
+    pub const ACTIVATION_BLOCKED_STRENGTH: u32 = 1350; // Scrambler MWD shutoff flag
+    pub const DISALLOW_MJD: u32 = 1470; // Scrambler MJD shutoff flag
     pub const EM_DAMAGE: u32 = 114;
     pub const EXPLOSIVE_DAMAGE: u32 = 116;
     pub const KINETIC_DAMAGE: u32 = 117;

@@ -1789,6 +1789,14 @@ impl DogmaEngine {
             if optimal_m <= 0.0 && emp_range > 0.0 {
                 optimal_m = emp_range;
             }
+            let scram_range = node
+                .attrs
+                .get(&attrs::WARP_SCRAMBLE_RANGE)
+                .copied()
+                .unwrap_or(0.0);
+            if optimal_m <= 0.0 && scram_range > 0.0 {
+                optimal_m = scram_range;
+            }
             if is_launcher && optimal_m <= 0.0 {
                 if let Some(cn) = charge_node {
                     let m_vel = cn.attr(&self.sde, attrs::MAX_VELOCITY);
@@ -1801,7 +1809,7 @@ impl DogmaEngine {
 
             let tracking = node.attrs.get(&attrs::TRACKING_SPEED).copied().unwrap_or(0.0);
 
-            // Pyfa-style context-sensitive Misc column value
+            // Pyfa-style context-sensitive Misc column value with explicit units
             let fmt_compact = |v: f64| -> String {
                 let av = v.abs();
                 if av >= 1000.0 {
@@ -1817,9 +1825,21 @@ impl DogmaEngine {
                 let txt = format!("{:.1}", s);
                 format!("{}s", txt.strip_suffix(".0").unwrap_or(&txt))
             };
+            let fmt_pct = |v: f64| -> String {
+                if (v - v.round()).abs() < 0.05 {
+                    format!("{:.0}%", v)
+                } else {
+                    format!("{:.1}%", v)
+                }
+            };
 
             let is_rah = node.group_id == groups::REACTIVE_ARMOR_HARDENER
                 || self.sde.has_effect(node.type_id, effects::ADAPTIVE_ARMOR_HARDENER);
+            let is_web = node.group_id == groups::STASIS_WEB
+                || node.group_id == groups::STASIS_GRAPPLER;
+            let is_hic_point = node.group_id == groups::WARP_DISRUPT_FIELD_GENERATOR;
+            let speed_factor = node.attr(&self.sde, attrs::SPEED_FACTOR);
+            let warp_scram_str = node.attr(&self.sde, attrs::WARP_SCRAMBLE_STRENGTH);
             let neut_amount = node.attr(&self.sde, attrs::ENERGY_NEUT_AMOUNT);
             let sb_val = node.attr(&self.sde, attrs::SHIELD_BONUS);
             let ar_val = node.attr(&self.sde, attrs::ARMOR_DAMAGE_AMOUNT);
@@ -1828,14 +1848,7 @@ impl DogmaEngine {
             let (misc_info, misc_tooltip) = if is_rah {
                 if eff_state.is_active_or_higher() {
                     if let Some(r) = rah_res {
-                        let f = |x: f64| {
-                            let pct = (x * 100.0 * 10.0).round() / 10.0;
-                            if (pct - pct.round()).abs() < 0.05 {
-                                format!("{:.0}%", pct)
-                            } else {
-                                format!("{:.1}%", pct)
-                            }
-                        };
+                        let f = |x: f64| fmt_pct((x * 100.0 * 10.0).round() / 10.0);
                         let mode_hint = if m.rah_auto_adapt {
                             "Auto-adapted to Defense damage profile — click to edit"
                         } else {
@@ -1857,43 +1870,106 @@ impl DogmaEngine {
             } else if charge_cap_bonus > 0.0 && cycle_time_s > 0.0 {
                 let info = if reload_time_s > 0.0 {
                     format!(
-                        "{} / {} (+{})",
+                        "{} GJ / {} (+{})",
                         fmt_compact(charge_cap_bonus),
                         fmt_sec(cycle_time_s),
                         fmt_sec(reload_time_s)
                     )
                 } else {
-                    format!("{} / {}", fmt_compact(charge_cap_bonus), fmt_sec(cycle_time_s))
+                    format!(
+                        "{} GJ / {}",
+                        fmt_compact(charge_cap_bonus),
+                        fmt_sec(cycle_time_s)
+                    )
                 };
-                (info, "Capacitor injected per cycle (+reload time)".to_string())
-            } else if is_turret && tracking > 0.0 {
                 (
-                    format!("{:.2}", tracking),
-                    "Turret tracking speed (rad/s)".to_string(),
+                    info,
+                    "Capacitor injected per cycle in GJ (+reload time)".to_string(),
                 )
+            } else if is_turret && tracking > 0.0 {
+                let trk = if tracking >= 10.0 {
+                    format!("{:.1} rad/s", tracking)
+                } else if tracking >= 1.0 {
+                    format!("{:.2} rad/s", tracking)
+                } else {
+                    format!("{:.3} rad/s", tracking)
+                };
+                (trk, "Turret tracking speed (rad/s)".to_string())
+            } else if is_web && speed_factor < 0.0 {
+                let label = if node.group_id == groups::STASIS_GRAPPLER {
+                    "Target max velocity reduction at optimal (Stasis Grappler)"
+                } else {
+                    "Target max velocity reduction (Stasis Webifier)"
+                };
+                (format!("{} vel", fmt_pct(speed_factor)), label.to_string())
+            } else if is_hic_point {
+                if let Some(cid) = m.charge_type_id {
+                    let charge_name_lower = self.sde.type_name(cid).to_lowercase();
+                    let is_hic_scram = cid == 45010 || charge_name_lower.contains("scrambl");
+                    if is_hic_scram {
+                        (
+                            "⊗ ∞ scram".to_string(),
+                            "Focused Warp Scrambling Script: ∞ scram strength (blocks warp, MWD & MJD)".to_string(),
+                        )
+                    } else {
+                        (
+                            "◎ ∞ pt".to_string(),
+                            "Focused Warp Disruption Script: ∞ point strength (blocks warp)".to_string(),
+                        )
+                    }
+                } else {
+                    (
+                        "Bubble".to_string(),
+                        "AoE Warp Disruption Bubble — load a script for focused ∞ point/scram".to_string(),
+                    )
+                }
+            } else if warp_scram_str > 0.0 {
+                let is_scram = node.attr(&self.sde, attrs::ACTIVATION_BLOCKED_STRENGTH) > 0.0
+                    || node.attr(&self.sde, attrs::DISALLOW_MJD) > 0.0
+                    || self.sde.type_name(node.type_id).to_lowercase().contains("scrambler");
+                let strength_txt = fmt_compact(warp_scram_str);
+                if is_scram {
+                    (
+                        format!("⊗ {} scram", strength_txt),
+                        format!(
+                            "Warp Scrambler strength: {} (blocks warp, MWD & MJD)",
+                            strength_txt
+                        ),
+                    )
+                } else {
+                    let unit = if (warp_scram_str - 1.0).abs() < 1e-6 {
+                        "pt"
+                    } else {
+                        "pts"
+                    };
+                    (
+                        format!("◎ {} {}", strength_txt, unit),
+                        format!("Warp Disruptor strength: {} {} (blocks warp)", strength_txt, unit),
+                    )
+                }
             } else if neut_amount > 0.0 && cycle_time_s > 0.0 {
                 (
-                    format!("-{}/s", fmt_compact(neut_amount / cycle_time_s)),
+                    format!("-{} GJ/s", fmt_compact(neut_amount / cycle_time_s)),
                     "Energy neutralized per second (GJ/s)".to_string(),
                 )
             } else if nos_transfer > 0.0 && cycle_time_s > 0.0 {
                 (
-                    format!("+{}/s", fmt_compact(nos_transfer / cycle_time_s)),
+                    format!("+{} GJ/s", fmt_compact(nos_transfer / cycle_time_s)),
                     "Capacitor transferred per second (GJ/s)".to_string(),
                 )
             } else if sb_val > 0.0 && cycle_time_s > 0.0 {
                 (
-                    format!("+{}/s", fmt_compact(sb_val / cycle_time_s)),
+                    format!("+{} HP/s", fmt_compact(sb_val / cycle_time_s)),
                     "Shield boosted per second (HP/s)".to_string(),
                 )
             } else if ar_val > 0.0 && cycle_time_s > 0.0 {
                 (
-                    format!("+{}/s", fmt_compact(ar_val / cycle_time_s)),
+                    format!("+{} HP/s", fmt_compact(ar_val / cycle_time_s)),
                     "Armor repaired per second (HP/s)".to_string(),
                 )
             } else if hr_val > 0.0 && cycle_time_s > 0.0 {
                 (
-                    format!("+{}/s", fmt_compact(hr_val / cycle_time_s)),
+                    format!("+{} HP/s", fmt_compact(hr_val / cycle_time_s)),
                     "Hull repaired per second (HP/s)".to_string(),
                 )
             } else if !is_turret && !is_launcher {
@@ -1913,7 +1989,7 @@ impl DogmaEngine {
                     let dps_pct = ((eff_dm / eff_sm) - 1.0) * 100.0;
                     if dps_pct.abs() > 0.05 {
                         (
-                            format!("+{:.1}%", dps_pct),
+                            format!("+{:.1}% DPS", dps_pct),
                             "Combined DPS bonus (damage × rate of fire)".to_string(),
                         )
                     } else {

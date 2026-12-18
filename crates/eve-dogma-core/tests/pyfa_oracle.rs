@@ -420,3 +420,122 @@ fn verify_cloak_suppresses_all_other_active_modules() {
     );
 }
 
+#[test]
+fn verify_misc_column_units_webs_points_scrams_and_hic_scripts() {
+    use eve_dogma_core::{constants::{attrs, categories, effects, groups}, TypeDogma, TypeRecord};
+
+    let mut sde = load_sde(2710450);
+    let add_mod = |sde: &mut SdeBundle, tid: u32, name: &str, gid: u32, mod_attrs: Vec<(u32, f64)>| {
+        sde.numeric.types.insert(
+            tid,
+            TypeRecord {
+                type_id: tid,
+                group_id: gid,
+                category_id: categories::MODULE,
+                market_group_id: None,
+                mass: 0.0,
+                volume: 5.0,
+                capacity: 0.0,
+                radius: 0.0,
+                meta_group_id: Some(2),
+                variation_parent_type_id: None,
+                published: true,
+            },
+        );
+        sde.strings.type_names.insert(tid, name.to_string());
+        sde.numeric.type_dogma.insert(
+            tid,
+            TypeDogma {
+                attributes: mod_attrs,
+                effects: vec![(effects::MED_POWER, false), (effects::ONLINE, false)],
+            },
+        );
+    };
+    let add_charge = |sde: &mut SdeBundle, tid: u32, name: &str| {
+        sde.numeric.types.insert(
+            tid,
+            TypeRecord {
+                type_id: tid,
+                group_id: 908,
+                category_id: categories::CHARGE,
+                market_group_id: None,
+                mass: 0.0,
+                volume: 1.0,
+                capacity: 0.0,
+                radius: 0.0,
+                meta_group_id: Some(1),
+                variation_parent_type_id: None,
+                published: true,
+            },
+        );
+        sde.strings.type_names.insert(tid, name.to_string());
+    };
+
+    add_mod(&mut sde, 527, "Stasis Webifier II", groups::STASIS_WEB, vec![(attrs::SPEED_FACTOR, -60.0)]);
+    add_mod(
+        &mut sde,
+        3244,
+        "Warp Disruptor II",
+        groups::WARP_SCRAMBLER,
+        vec![(attrs::WARP_SCRAMBLE_STRENGTH, 1.0)],
+    );
+    add_mod(
+        &mut sde,
+        448,
+        "Warp Scrambler II",
+        groups::WARP_SCRAMBLER,
+        vec![
+            (attrs::WARP_SCRAMBLE_STRENGTH, 2.0),
+            (attrs::ACTIVATION_BLOCKED_STRENGTH, 1.0),
+            (attrs::DISALLOW_MJD, 1.0),
+        ],
+    );
+    add_mod(
+        &mut sde,
+        4248,
+        "Warp Disruption Field Generator II",
+        groups::WARP_DISRUPT_FIELD_GENERATOR,
+        vec![
+            (attrs::WARP_SCRAMBLE_RANGE, 20000.0),
+            (attrs::WARP_SCRAMBLE_STRENGTH, 100.0),
+        ],
+    );
+    add_charge(&mut sde, 29003, "Focused Warp Disruption Script");
+    add_charge(&mut sde, 45010, "Focused Warp Scrambling Script");
+
+    let engine = DogmaEngine::new(sde);
+    let mk = |tid: u32, slot: SlotType, cid: Option<u32>| FittedModule {
+        type_id: tid,
+        slot,
+        state: ModuleState::Active,
+        charge_type_id: cid,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    };
+
+    let mut fit = FitState::new(587, "Misc Units Test");
+    fit.modules = vec![
+        mk(527, SlotType::Mid, None),          // 0: Web II
+        mk(3244, SlotType::Mid, None),         // 1: Warp Disruptor II
+        mk(448, SlotType::Mid, None),          // 2: Warp Scrambler II
+        mk(4248, SlotType::Mid, None),         // 3: HIC WDFG (no script)
+        mk(4248, SlotType::Mid, Some(29003)),  // 4: HIC WDFG + Focused Point
+        mk(4248, SlotType::Mid, Some(45010)),  // 5: HIC WDFG + Focused Scram
+        mk(519, SlotType::Low, None),          // 6: Gyrostabilizer II
+    ];
+
+    let stats = engine.calculate(&fit);
+    assert_eq!(stats.module_stats[0].misc_info, "-60% vel");
+    assert_eq!(stats.module_stats[1].misc_info, "◎ 1 pt");
+    assert_eq!(stats.module_stats[2].misc_info, "⊗ 2 scram");
+    assert_eq!(stats.module_stats[3].misc_info, "Bubble");
+    assert!(!stats.module_stats[3].misc_info.contains('∞'));
+    assert_eq!(stats.module_stats[4].misc_info, "◎ ∞ pt");
+    assert_eq!(stats.module_stats[5].misc_info, "⊗ ∞ scram");
+    assert_ne!(stats.module_stats[4].misc_info, stats.module_stats[5].misc_info);
+    assert!(stats.module_stats[6].misc_info.ends_with("% DPS"));
+}
+
+

@@ -1256,7 +1256,12 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
               <th className="col-num" title="CPU Usage (tf)">CPU</th>
               <th className="col-num" title="Capacitor Usage / Injection (GJ/s)">Cap</th>
               <th className="col-range" title="Optimal + Falloff Range">Range</th>
-              <th className="col-misc" title="Tracking / RAH Resists / Cap Cycle / Neut / Bonus">Misc</th>
+              <th
+                className="col-misc"
+                title="Tracking (rad/s) / Web Slow (% vel) / Point & Scram Strength / RAH Resists / Rep (HP/s) / Neut (GJ/s) / Cap Booster / DPS Bonus"
+              >
+                Misc
+              </th>
               <th
                 className="col-heat"
                 title="Overheat Time to Burnout (Shift+Click a module's state badge to toggle Heat)"
