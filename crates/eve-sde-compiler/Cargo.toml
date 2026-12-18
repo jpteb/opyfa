@@ -10,7 +10,7 @@ eve-dogma-core = { path = "../eve-dogma-core" }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml.workspace = true
+serde-saphyr.workspace = true
 zstd.workspace = true
 rusqlite.workspace = true
 anyhow.workspace = true

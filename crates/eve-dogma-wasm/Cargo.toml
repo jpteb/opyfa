@@ -12,6 +12,6 @@ crate-type = ["cdylib", "rlib"]
 eve-dogma-core = { path = "../eve-dogma-core" }
 eve-fit-formats = { path = "../eve-fit-formats" }
 wasm-bindgen.workspace = true
-js-sys = "0.3"
+js-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true

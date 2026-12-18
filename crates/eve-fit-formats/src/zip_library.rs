@@ -146,7 +146,7 @@ pub fn import_library_zip(
         if entry.is_dir() {
             continue;
         }
-        let path = entry.name().replace('\\', "/");
+        let path = entry.name()?.replace('\\', "/");
         if !path.to_lowercase().ends_with(".txt") || path.starts_with("__MACOSX/") {
             continue;
         }

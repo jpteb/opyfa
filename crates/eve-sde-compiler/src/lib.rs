@@ -32,7 +32,7 @@ pub fn parse_modifier_info_yaml(raw: &str) -> Vec<ModifierInfo> {
         skill_type_id: Option<u32>,
     }
 
-    let Ok(items) = serde_yaml::from_str::<Vec<RawMod>>(raw) else {
+    let Ok(items) = serde_saphyr::from_str::<Vec<RawMod>>(raw) else {
         return Vec::new();
     };
 
