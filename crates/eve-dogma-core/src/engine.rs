@@ -1836,10 +1836,7 @@ impl DogmaEngine {
                 node.attr(&self.sde, attrs::CAPACITOR_NEED)
             };
             if eff_state.is_active_or_higher() && cycle_time_s > 0.0 && cap_need.abs() > 1e-6 {
-                cap_consumers.push(CapConsumer {
-                    cap_need,
-                    cycle_time_s,
-                });
+                cap_consumers.push(CapConsumer::new(cap_need, cycle_time_s));
             }
 
             // Weapon DPS & Volley
@@ -1995,14 +1992,23 @@ impl DogmaEngine {
             let is_remote_cap_xfer = node.group_id == 67;
             let cap_rate_gjs = if eff_state.is_active_or_higher() && cycle_time_s > 0.0 {
                 if charge_cap_bonus > 0.0 {
-                    let shots = charge_count.max(1) as f64;
-                    let total_time = shots * cycle_time_s + reload_time_s.max(0.0);
+                    let clip = charge_count.max(1);
+                    let reload_s = reload_time_s.max(0.0);
+                    cap_consumers.push(CapConsumer::injector(
+                        charge_cap_bonus,
+                        cycle_time_s,
+                        clip,
+                        reload_s,
+                    ));
+                    let shots = clip as f64;
+                    let total_time = shots * cycle_time_s + reload_s;
                     if total_time > 0.0 {
                         (charge_cap_bonus * shots) / total_time
                     } else {
                         0.0
                     }
                 } else if nos_transfer > 0.0 && !is_remote_cap_xfer {
+                    cap_consumers.push(CapConsumer::new(-nos_transfer, cycle_time_s));
                     nos_transfer / cycle_time_s
                 } else if cap_need.abs() > 1e-6 {
                     -(cap_need / cycle_time_s)
@@ -2446,19 +2452,13 @@ impl DogmaEngine {
             }
             let neut = node.attr(&self.sde, attrs::ENERGY_NEUT_AMOUNT);
             if neut > 0.0 {
-                cap_consumers.push(CapConsumer {
-                    cap_need: neut,
-                    cycle_time_s: cycle_s,
-                });
+                cap_consumers.push(CapConsumer::new(neut, cycle_s));
             }
             // Remote Capacitor Transmitter (group 67) transfers cap to target
             if node.group_id == 67 {
                 let xfer = node.attr(&self.sde, attrs::POWER_TRANSFER_AMOUNT);
                 if xfer > 0.0 {
-                    cap_consumers.push(CapConsumer {
-                        cap_need: -xfer,
-                        cycle_time_s: cycle_s,
-                    });
+                    cap_consumers.push(CapConsumer::new(-xfer, cycle_s));
                 }
             }
         }

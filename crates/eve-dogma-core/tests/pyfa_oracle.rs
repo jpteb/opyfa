@@ -1265,6 +1265,95 @@ fn verify_augoror_self_projected_cap_chain() {
     );
 }
 
+#[test]
+fn verify_cap_booster_impacts_capacitor_stats() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web-ui/public/sde/sde-3857798.bin.zst");
+    if !path.exists() {
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let sde = SdeBundle::from_zstd_bytes(&bytes).unwrap();
+    let name_idx = sde.build_name_index();
+    let engine = DogmaEngine::new(sde);
+
+    let mk = |tid: u32, slot: SlotType, state: ModuleState, cid: Option<u32>| FittedModule {
+        type_id: tid,
+        slot,
+        state,
+        charge_type_id: cid,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    };
+
+    // Vexor with MWD + Medium Armor Repairer II (unstable without cap booster)
+    let mut fit = FitState::new(626, "Cap Booster Test");
+    fit.modules = vec![
+        mk(name_idx["50mn y-t8 compact microwarpdrive"], SlotType::Mid, ModuleState::Active, None),
+        mk(name_idx["medium armor repairer ii"], SlotType::Low, ModuleState::Active, None),
+        mk(
+            name_idx["medium capacitor booster ii"],
+            SlotType::Mid,
+            ModuleState::Online,
+            Some(name_idx["navy cap booster 800"]),
+        ),
+    ];
+    let booster_off = engine.calculate(&fit);
+    assert!(
+        !booster_off.capacitor.stable,
+        "Vexor with MWD + MAR II and inactive Cap Booster should be cap-unstable"
+    );
+
+    // Activate Medium Capacitor Booster II (28 m3 holds 1x Navy 800 at 16 m3, 12s cycle + 10s reload => +36.36 GJ/s)
+    fit.modules[2].state = ModuleState::Active;
+    let booster_on = engine.calculate(&fit);
+    let delta_gain = booster_on.capacitor.peak_delta_gjs - booster_off.capacitor.peak_delta_gjs;
+    assert!(
+        (delta_gain - (800.0 / 22.0)).abs() < 0.2,
+        "Active Medium Cap Booster II (1x Navy 800, 12s cycle, 10s reload) should add ~36.36 GJ/s, got {:.2}",
+        delta_gain
+    );
+    assert!(
+        booster_on.capacitor.stable,
+        "Active Medium Cap Booster II must stabilize Vexor cap (stable={}, lasts={:?})",
+        booster_on.capacitor.stable,
+        booster_on.capacitor.time_to_empty_s
+    );
+
+    // Multi-shot clip: Navy Cap Booster 400 (8 m3 -> 3 shots in 28 m3 => 1200 / (3*12 + 10) = 26.09 GJ/s)
+    fit.modules[2].charge_type_id = Some(name_idx["navy cap booster 400"]);
+    let booster_400 = engine.calculate(&fit);
+    let delta_400 = booster_400.capacitor.peak_delta_gjs - booster_off.capacitor.peak_delta_gjs;
+    assert!(
+        (delta_400 - (1200.0 / 46.0)).abs() < 0.2,
+        "Active Medium Cap Booster II (3x Navy 400, 12s cycle, 10s reload) should add ~26.09 GJ/s, got {:.2}",
+        delta_400
+    );
+
+    // Heavy Capacitor Booster II + Cap Booster 3200 (120 m3 holds 1x 64 m3 charge, 12s cycle + 10s reload => +145.45 GJ/s)
+    let mut nag = FitState::new(name_idx["naglfar"], "Naglfar Cap Booster");
+    nag.modules = vec![
+        mk(name_idx["multispectrum shield hardener ii"], SlotType::Mid, ModuleState::Active, None),
+        mk(
+            name_idx["heavy capacitor booster ii"],
+            SlotType::Mid,
+            ModuleState::Online,
+            Some(name_idx["cap booster 3200"]),
+        ),
+    ];
+    let nag_off = engine.calculate(&nag);
+    nag.modules[1].state = ModuleState::Active;
+    let nag_on = engine.calculate(&nag);
+    let nag_gain = nag_on.capacitor.peak_delta_gjs - nag_off.capacitor.peak_delta_gjs;
+    assert!(
+        (nag_gain - (3200.0 / 22.0)).abs() < 0.5,
+        "Active Heavy Cap Booster II (1x 3200, 12s + 10s reload) should add ~145.45 GJ/s, got {:.2}",
+        nag_gain
+    );
+}
+
 
 
 
