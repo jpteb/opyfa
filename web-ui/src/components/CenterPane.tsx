@@ -94,12 +94,17 @@ interface AnchorRect {
   bottom: number;
 }
 
-function stateBadge(state: ModuleState): { label: string; cls: string } {
+function stateBadge(
+  state: ModuleState,
+  isActiveModule = true,
+): { label: string; cls: string } {
   switch (state) {
     case 'Offline':
       return { label: 'OFF', cls: 'st-off' };
     case 'Online':
-      return { label: 'ON', cls: 'st-on' };
+      return isActiveModule
+        ? { label: 'ON', cls: 'st-on' }
+        : { label: 'PSV', cls: 'st-psv' };
     case 'Active':
       return { label: 'ACT', cls: 'st-act' };
     case 'Overheated':
@@ -1338,7 +1343,8 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                     const info = getItemInfo(mod.type_id);
                     const mstat = stats.module_stats[idx];
                     const unavailable = mstat && !mstat.available;
-                    const badge = stateBadge(mod.state);
+                    const isActiveMod = Boolean(info?.is_active);
+                    const badge = stateBadge(mod.state, isActiveMod);
                     const grouped = info ? getGroupedCharges(mod.type_id) : null;
                     const isSelected = selectedSet.has(idx);
                     const hasMutations =
@@ -1353,6 +1359,11 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                     const isOverheated = mod.state === 'Overheated';
                     const priceVal = getPrice(mod.type_id);
                     const priceText = formatIsk(priceVal);
+                    const stateTitle = !isActiveMod
+                      ? 'Passive module — click to toggle Online / Offline'
+                      : info?.is_overheatable
+                        ? 'Click to cycle state · Shift+Click to toggle Overheat'
+                        : 'Click to cycle state (OFF / ON / ACT)';
 
                     return (
                       <tr
@@ -1370,7 +1381,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                               e.stopPropagation();
                               onCycleModuleState(idx, e.shiftKey);
                             }}
-                            title="Click to cycle state · Shift+Click to toggle Overheat"
+                            title={stateTitle}
                           >
                             {unavailable ? 'N/A' : badge.label}
                           </button>
