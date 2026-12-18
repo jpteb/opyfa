@@ -1569,12 +1569,76 @@ export function App() {
     [updateActiveFit],
   );
 
-  // Import EFT, DNA, or #fit=... share URL text (deduplicating by total canonical fit hash)
+  // Import EFT, DNA, Pyfa/EVE XML, or #fit=... share URL text (deduplicating by canonical fit hash)
   const handleImportText = useCallback(
     (raw: string): string | null => {
       if (!engine) return 'Engine not initialized';
-      const trimmed = raw.trim();
+      const trimmed = raw.trim().replace(/^\uFEFF/, '');
       try {
+        // Pyfa / EVE Online XML export (<fittings>...</fittings> or <fitting ...>)
+        const lowerStart = trimmed.slice(0, 64).toLowerCase();
+        if (
+          lowerStart.startsWith('<?xml') ||
+          lowerStart.startsWith('<fittings') ||
+          lowerStart.startsWith('<fitting')
+        ) {
+          const res = engine.parse_xml(trimmed) as { fits: FitState[]; warnings: string[] };
+          const parsedFits = res.fits ?? [];
+          if (parsedFits.length === 0) return 'No valid <fitting> entries found in XML';
+
+          const existingHashes = new Map(
+            libraryRef.current.fits.map((f) => [computeFitContentHash(f), f]),
+          );
+          const toAdd: FitState[] = [];
+          let skippedDupes = 0;
+          let firstExistingId: string | null = null;
+          const folder = parsedFits.length > 1 ? 'Pyfa XML' : 'Imported';
+
+          for (const fit of parsedFits) {
+            const hash = computeFitContentHash(fit);
+            const existing = existingHashes.get(hash);
+            if (existing) {
+              skippedDupes += 1;
+              if (!firstExistingId) firstExistingId = existing.id;
+              continue;
+            }
+            const nextFit: FitState = {
+              ...fit,
+              id: makeId(),
+              folder: fit.folder || folder,
+            };
+            existingHashes.set(hash, nextFit);
+            toAdd.push(nextFit);
+          }
+
+          if (toAdd.length === 0 && firstExistingId) {
+            openFitInTab(firstExistingId);
+            showToast(
+              parsedFits.length === 1
+                ? 'Fit already exists — switched to existing fit'
+                : `All ${parsedFits.length} XML fits already exist in library`,
+            );
+            return null;
+          }
+
+          setLibrary((prev) => ({
+            ...prev,
+            folders: Array.from(new Set([...prev.folders, ...toAdd.map((f) => f.folder)])).sort(),
+            fits: [...toAdd, ...prev.fits],
+          }));
+          openFitInTab(toAdd[0].id);
+
+          const warnSuffix =
+            res.warnings.length > 0 ? ` (${res.warnings.length} warnings)` : '';
+          if (toAdd.length === 1 && skippedDupes === 0) {
+            showToast(`Imported "${toAdd[0].name}" from XML${warnSuffix}`);
+          } else {
+            const dupSuffix = skippedDupes > 0 ? `, ${skippedDupes} duplicate(s) skipped` : '';
+            showToast(`Imported ${toAdd.length} fit(s) from Pyfa XML${dupSuffix}${warnSuffix}`);
+          }
+          return null;
+        }
+
         let imported: FitState;
         let warnings: string[] = [];
         if (trimmed.includes('#fit=') || trimmed.startsWith('fit=')) {
@@ -1617,6 +1681,21 @@ export function App() {
       }
     },
     [engine, openFitInTab, showToast],
+  );
+
+  const handleImportXmlFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const err = handleImportText(text);
+        if (err) {
+          showToast(`XML import failed: ${err}`);
+        }
+      } catch (e) {
+        showToast(`XML import failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [handleImportText, showToast],
   );
 
   const handleCopyEft = useCallback(() => {
@@ -1780,9 +1859,18 @@ export function App() {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
       const text = e.clipboardData?.getData('text/plain');
-      if (text && (text.trim().startsWith('[') || text.includes('::'))) {
+      const trimmed = text?.trim() ?? '';
+      const lower = trimmed.slice(0, 64).toLowerCase();
+      if (
+        trimmed &&
+        (trimmed.startsWith('[') ||
+          trimmed.includes('::') ||
+          lower.startsWith('<?xml') ||
+          lower.startsWith('<fittings') ||
+          lower.startsWith('<fitting'))
+      ) {
         e.preventDefault();
-        handleImportText(text);
+        handleImportText(trimmed);
       }
     };
 
@@ -1860,9 +1948,14 @@ export function App() {
       }}
       onDrop={(e) => {
         const file = e.dataTransfer.files?.[0];
-        if (file && file.name.toLowerCase().endsWith('.zip')) {
+        if (!file) return;
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('.zip')) {
           e.preventDefault();
           handleImportZipFile(file);
+        } else if (lower.endsWith('.xml')) {
+          e.preventDefault();
+          handleImportXmlFile(file);
         }
       }}
     >
@@ -1887,6 +1980,7 @@ export function App() {
         onOpenCloudSync={() => setShowCloudSyncModal(true)}
         onExportZip={handleExportZip}
         onImportZipFile={handleImportZipFile}
+        onImportXmlFile={handleImportXmlFile}
       />
 
       {/* Mobile Persistent Pinned Vitals Header (< 1024px) */}

@@ -20,6 +20,7 @@ interface TopToolbarProps {
   onOpenCloudSync: () => void;
   onExportZip: () => void;
   onImportZipFile: (file: File) => void;
+  onImportXmlFile: (file: File) => void;
 }
 
 const LOAD_OLDER_SDE_VALUE = '__load_older_sde__';
@@ -53,8 +54,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onOpenCloudSync,
   onExportZip,
   onImportZipFile,
+  onImportXmlFile,
 }) => {
   const zipInputRef = useRef<HTMLInputElement>(null);
+  const xmlInputRef = useRef<HTMLInputElement>(null);
   const libraryMenuRef = useRef<HTMLDivElement>(null);
   const [showLibraryMenu, setShowLibraryMenu] = useState(false);
 
@@ -106,7 +109,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           type="button"
           className="tb-btn"
           onClick={onOpenImport}
-          title="Import EFT or EVE DNA into a new fit tab (or paste directly with Ctrl+V)"
+          title="Import EFT, EVE DNA, or Pyfa XML (or paste directly with Ctrl+V)"
         >
           Import Fit
         </button>
@@ -161,6 +164,19 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                 <span>Import Library (.zip)</span>
                 <span className="muted">Or drag &amp; drop</span>
               </button>
+              <button
+                id="btn-import-xml"
+                type="button"
+                className="toolbar-dropdown-item"
+                role="menuitem"
+                onClick={() => {
+                  setShowLibraryMenu(false);
+                  xmlInputRef.current?.click();
+                }}
+              >
+                <span>Import Pyfa / EVE XML (.xml)</span>
+                <span className="muted">Single or bulk</span>
+              </button>
               <div className="toolbar-dropdown-sep" />
               <button
                 type="button"
@@ -188,6 +204,17 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) onImportZipFile(file);
+            e.target.value = '';
+          }}
+        />
+        <input
+          ref={xmlInputRef}
+          type="file"
+          accept=".xml,text/xml,application/xml"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) onImportXmlFile(file);
             e.target.value = '';
           }}
         />

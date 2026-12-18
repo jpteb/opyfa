@@ -6,7 +6,7 @@ use eve_dogma_core::{
 };
 use eve_fit_formats::{
     decode_share_hash, encode_share_hash, export_dna, export_eft, export_library_zip,
-    import_library_zip, parse_dna, parse_eft, FitLibrary,
+    import_library_zip, parse_dna, parse_eft, parse_xml, FitLibrary,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -890,6 +890,13 @@ impl WasmDogmaEngine {
         let fit = parse_dna(dna_text, self.engine.sde())
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         to_js(&fit)
+    }
+
+    /// Parse Pyfa / EVE Online XML export (`<fittings>...</fittings>`) into `{ fits, warnings }`.
+    pub fn parse_xml(&self, xml_text: &str) -> Result<JsValue, JsValue> {
+        let res = parse_xml(xml_text, self.engine.sde())
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        to_js(&res)
     }
 
     /// Export `FitState` into EVE DNA string.

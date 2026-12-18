@@ -7,6 +7,7 @@ export const ImportFitModal: React.FC<{
 }> = ({ onClose, onImportText }) => {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -18,11 +19,32 @@ export const ImportFitModal: React.FC<{
     }
   };
 
+  const handleLoadFile = async (file: File) => {
+    try {
+      const content = await file.text();
+      setText(content);
+      setError(null);
+      const err = onImportText(content);
+      if (err) {
+        setError(err);
+      } else {
+        onClose();
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Import Fit">
+      <div
+        className="modal-box"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label="Import Fit"
+      >
         <div className="modal-header">
-          <h3>Import EFT or EVE DNA</h3>
+          <h3>Import EFT, EVE DNA, or Pyfa XML</h3>
           <button type="button" className="icon-btn" onClick={onClose}>
             ×
           </button>
@@ -33,16 +55,35 @@ export const ImportFitModal: React.FC<{
             rows={12}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={`[Rifter, My Fit]\n\nDamage Control II\nGyrostabilizer II\n...`}
+            placeholder={`Paste EFT, EVE DNA, or Pyfa / EVE XML (<fittings>...</fittings>)\n\n[Rifter, My Fit]\nDamage Control II\nGyrostabilizer II\n...`}
             autoFocus
           />
           {error && <div className="modal-error">{error}</div>}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xml,.txt,text/xml,application/xml,text/plain"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleLoadFile(file);
+              e.target.value = '';
+            }}
+          />
           <div className="modal-actions">
+            <button
+              type="button"
+              className="tb-btn"
+              onClick={() => fileInputRef.current?.click()}
+              style={{ marginRight: 'auto' }}
+            >
+              Load .xml / .txt File…
+            </button>
             <button type="button" className="tb-btn" onClick={onClose}>
               Cancel
             </button>
             <button type="submit" className="tb-btn tb-btn-accent" disabled={!text.trim()}>
-              Import Fit
+              Import
             </button>
           </div>
         </form>

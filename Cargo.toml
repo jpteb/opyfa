@@ -23,6 +23,7 @@ base64 = "0.23"
 ruzstd = "0.9"
 csv = "1.4"
 bzip2-rs = "0.1"
+quick-xml = "0.42"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 wasm-bindgen = "=0.2.130"
 js-sys = "0.3"
