@@ -371,6 +371,35 @@ impl SdeBundle {
         })
     }
 
+    /// Check if a type is a Cloaking Device (group 330).
+    pub fn is_cloaking_device(&self, type_id: u32) -> bool {
+        self.numeric
+            .types
+            .get(&type_id)
+            .map(|t| t.group_id == groups::CLOAKING_DEVICE)
+            .unwrap_or(false)
+    }
+
+    /// Maximum number of modules in this type's group that may be active simultaneously.
+    ///
+    /// - Propulsion Modules (group 46: Afterburners & Microwarpdrives) and Cloaking Devices
+    ///   (group 330) are always limited to 1 active at a time.
+    /// - Command Bursts (group 1770) have hull/rig-modified limits (Command Ships / Command
+    ///   Processors allow 2-3+ active), so their base attribute of 1 is not hard-clamped here.
+    /// - Other modules use CCP's `maxGroupActive` (attribute 763) when strictly positive.
+    pub fn max_group_active(&self, type_id: u32) -> Option<u32> {
+        let rec = self.numeric.types.get(&type_id)?;
+        if rec.group_id == groups::PROPULSION_MODULE || rec.group_id == groups::CLOAKING_DEVICE {
+            return Some(1);
+        }
+        if rec.group_id == groups::COMMAND_BURST {
+            return None;
+        }
+        self.base_attr(type_id, attrs::MAX_GROUP_ACTIVE)
+            .filter(|v| *v > 0.0)
+            .map(|v| v.round() as u32)
+    }
+
     /// Build a case-insensitive type name -> type_id lookup table.
     pub fn build_name_index(&self) -> HashMap<String, u32> {
         let mut map = HashMap::with_capacity(self.strings.type_names.len());

@@ -136,8 +136,34 @@ pub fn parse_eft(input: &str, sde: &SdeBundle) -> Result<(FitState, Vec<String>)
                 });
                 let state = if forced_offline {
                     ModuleState::Offline
-                } else if sde.is_active_module(type_id) {
-                    ModuleState::Active
+                } else if sde.is_active_module(type_id) && !sde.is_cloaking_device(type_id) {
+                    let group_id = sde
+                        .numeric
+                        .types
+                        .get(&type_id)
+                        .map(|t| t.group_id)
+                        .unwrap_or(0);
+                    let exceeds_active_limit = sde.max_group_active(type_id).is_some_and(|limit| {
+                        let already_active = fit
+                            .modules
+                            .iter()
+                            .filter(|m| {
+                                m.state.is_active_or_higher()
+                                    && sde
+                                        .numeric
+                                        .types
+                                        .get(&m.type_id)
+                                        .map(|t| t.group_id == group_id)
+                                        .unwrap_or(false)
+                            })
+                            .count() as u32;
+                        already_active >= limit
+                    });
+                    if exceeds_active_limit {
+                        ModuleState::Online
+                    } else {
+                        ModuleState::Active
+                    }
                 } else {
                     ModuleState::Online
                 };

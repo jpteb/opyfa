@@ -33,6 +33,7 @@ import {
 import type {
   AdditionsTab,
   DamageProfile,
+  FittedModule,
   FitLibrary,
   FitState,
   GroupedCharges,
@@ -964,20 +965,48 @@ export function App() {
       }
 
       const compatible = getCompatibleCharges(item.type_id);
-      updateActiveFit((fit) => ({
-        ...fit,
-        modules: [
-          ...fit.modules,
-          {
-            type_id: item.type_id,
-            slot: item.slot!,
-            state: item.is_active ? 'Active' : 'Online',
-            charge_type_id: compatible[0]?.type_id ?? null,
-            mutaplasmid_overrides: {},
-            spool_factor: item.group_id === 1986 ? 1.0 : null,
-          },
-        ],
-      }));
+      updateActiveFit((fit) => {
+        const isCloakItem = Boolean(item.is_cloak || item.group_id === 330);
+        const hasActiveCloak = fit.modules.some((m) => {
+          if (m.state !== 'Active' && m.state !== 'Overheated') return false;
+          const mi = getItemInfo(m.type_id);
+          return Boolean(mi?.is_cloak || mi?.group_id === 330);
+        });
+        const maxActive =
+          item.group_id === 46 || item.group_id === 330
+            ? 1
+            : item.max_group_active != null && item.max_group_active > 0
+              ? item.max_group_active
+              : null;
+        let exceedsActiveLimit = false;
+        if (maxActive != null) {
+          const activeInGroup = fit.modules.filter(
+            (m) =>
+              (m.state === 'Active' || m.state === 'Overheated') &&
+              getItemInfo(m.type_id)?.group_id === item.group_id,
+          ).length;
+          exceedsActiveLimit = activeInGroup >= maxActive;
+        }
+        const initialState: ModuleState =
+          item.is_active && !isCloakItem && !hasActiveCloak && !exceedsActiveLimit
+            ? 'Active'
+            : 'Online';
+
+        return {
+          ...fit,
+          modules: [
+            ...fit.modules,
+            {
+              type_id: item.type_id,
+              slot: item.slot!,
+              state: initialState,
+              charge_type_id: compatible[0]?.type_id ?? null,
+              mutaplasmid_overrides: {},
+              spool_factor: item.group_id === 1986 ? 1.0 : null,
+            },
+          ],
+        };
+      });
     },
     [
       activeFit,
@@ -989,6 +1018,96 @@ export function App() {
       handleAddCargoItem,
       showToast,
     ],
+  );
+
+  // Enforce EVE Online module activation exclusivity:
+  // 1. No other module may remain Active/Overheated while a Cloaking Device (group 330) is Active,
+  //    and activating any other module while cloaked turns the Cloak to Online.
+  // 2. At most `maxGroupActive` modules per limited group (e.g. group 46 Propulsion Modules:
+  //    Afterburners & Microwarpdrives, limit 1) may be Active/Overheated simultaneously; activating
+  //    another turns previously active module(s) in that group to Online.
+  const enforceModuleActivationRules = useCallback(
+    (modules: FittedModule[], prioritizedIndices: number[]): FittedModule[] => {
+      const isActive = (s: ModuleState): boolean => s === 'Active' || s === 'Overheated';
+      const isCloakMod = (m: FittedModule): boolean => {
+        const mi = getItemInfo(m.type_id);
+        return Boolean(mi?.is_cloak || mi?.group_id === 330);
+      };
+      const getGroupLimit = (m: FittedModule): { groupId: number; limit: number } | null => {
+        const mi = getItemInfo(m.type_id);
+        if (!mi) return null;
+        if (mi.group_id === 46 || mi.group_id === 330) {
+          return { groupId: mi.group_id, limit: 1 };
+        }
+        if (mi.max_group_active != null && mi.max_group_active > 0) {
+          return { groupId: mi.group_id, limit: mi.max_group_active };
+        }
+        return null;
+      };
+
+      const next = modules.map((m) => ({ ...m }));
+      const validPrio = prioritizedIndices.filter((i) => i >= 0 && i < next.length);
+      const prioActiveCloaks = validPrio.filter(
+        (i) => isActive(next[i].state) && isCloakMod(next[i]),
+      );
+      const prioActiveNonCloaks = validPrio.filter(
+        (i) => isActive(next[i].state) && !isCloakMod(next[i]),
+      );
+
+      // 1. Cloak exclusivity
+      if (prioActiveCloaks.length > 0 && prioActiveNonCloaks.length === 0) {
+        // User activated a Cloaking Device -> turn all other Active/Overheated modules to Online
+        const keepCloakIdx = prioActiveCloaks[prioActiveCloaks.length - 1];
+        for (let i = 0; i < next.length; i++) {
+          if (i !== keepCloakIdx && isActive(next[i].state)) {
+            next[i] = { ...next[i], state: 'Online' };
+          }
+        }
+        return next;
+      }
+
+      if (prioActiveNonCloaks.length > 0) {
+        // User activated non-cloak module(s) -> turn any active Cloaking Device to Online
+        for (let i = 0; i < next.length; i++) {
+          if (isCloakMod(next[i]) && isActive(next[i].state)) {
+            next[i] = { ...next[i], state: 'Online' };
+          }
+        }
+      } else {
+        // General invariant check: if any cloak is active, suppress all other active modules
+        const activeCloakIdx = next.findIndex((m) => isActive(m.state) && isCloakMod(m));
+        if (activeCloakIdx >= 0) {
+          for (let i = 0; i < next.length; i++) {
+            if (i !== activeCloakIdx && isActive(next[i].state)) {
+              next[i] = { ...next[i], state: 'Online' };
+            }
+          }
+          return next;
+        }
+      }
+
+      // 2. Per-group maxGroupActive enforcement (prioritized modules keep precedence)
+      const prioSet = new Set(validPrio);
+      const order: number[] = [...validPrio];
+      for (let i = 0; i < next.length; i++) {
+        if (!prioSet.has(i)) order.push(i);
+      }
+      const activeByGroup = new Map<number, number>();
+      for (const i of order) {
+        if (!isActive(next[i].state)) continue;
+        const gl = getGroupLimit(next[i]);
+        if (!gl) continue;
+        const used = activeByGroup.get(gl.groupId) ?? 0;
+        if (used >= gl.limit) {
+          next[i] = { ...next[i], state: 'Online' };
+        } else {
+          activeByGroup.set(gl.groupId, used + 1);
+        }
+      }
+
+      return next;
+    },
+    [getItemInfo],
   );
 
   const handleDropItemToAdditions = useCallback(
@@ -1024,29 +1143,35 @@ export function App() {
         nextState = states[(curPos + 1) % states.length];
       }
 
-      updateActiveFit((fit) => ({
-        ...fit,
-        modules: fit.modules.map((m, i) => (i === idx ? { ...m, state: nextState } : m)),
-      }));
+      updateActiveFit((fit) => {
+        const updated = fit.modules.map((m, i) => (i === idx ? { ...m, state: nextState } : m));
+        return {
+          ...fit,
+          modules: enforceModuleActivationRules(updated, [idx]),
+        };
+      });
     },
-    [activeFit, getItemInfo, updateActiveFit],
+    [activeFit, getItemInfo, updateActiveFit, enforceModuleActivationRules],
   );
 
   const handleSetModulesState = useCallback(
     (indices: number[], state: ModuleState) => {
       const idxSet = new Set(indices);
-      updateActiveFit((fit) => ({
-        ...fit,
-        modules: fit.modules.map((m, i) => {
+      updateActiveFit((fit) => {
+        const updated = fit.modules.map((m, i) => {
           if (!idxSet.has(i)) return m;
           const info = getItemInfo(m.type_id);
           if (state === 'Active' && !info?.is_active) return m;
           if (state === 'Overheated' && !info?.is_overheatable) return m;
           return { ...m, state };
-        }),
-      }));
+        });
+        return {
+          ...fit,
+          modules: enforceModuleActivationRules(updated, indices),
+        };
+      });
     },
-    [getItemInfo, updateActiveFit],
+    [getItemInfo, updateActiveFit, enforceModuleActivationRules],
   );
 
   const handleChangeModulesCharge = useCallback(
@@ -1096,17 +1221,20 @@ export function App() {
     (indices: number[], newTypeId: number) => {
       const idxSet = new Set(indices);
       const newCompat = new Set(getCompatibleCharges(newTypeId).map((c) => c.type_id));
-      updateActiveFit((fit) => ({
-        ...fit,
-        modules: fit.modules.map((m, i) => {
+      updateActiveFit((fit) => {
+        const updated = fit.modules.map((m, i) => {
           if (!idxSet.has(i)) return m;
           const keepCharge =
             m.charge_type_id != null && newCompat.has(m.charge_type_id) ? m.charge_type_id : null;
           return { ...m, type_id: newTypeId, charge_type_id: keepCharge };
-        }),
-      }));
+        });
+        return {
+          ...fit,
+          modules: enforceModuleActivationRules(updated, indices),
+        };
+      });
     },
-    [getCompatibleCharges, updateActiveFit],
+    [getCompatibleCharges, updateActiveFit, enforceModuleActivationRules],
   );
 
   const handleDuplicateModule = useCallback(
@@ -1128,10 +1256,18 @@ export function App() {
         const copy = structuredClone(cur);
         const next = [...fit.modules];
         next.splice(idx + 1, 0, copy);
-        return { ...fit, modules: next };
+        return { ...fit, modules: enforceModuleActivationRules(next, [idx]) };
       });
     },
-    [activeFit, stats, getItemInfo, checkFitCapacity, updateActiveFit, showToast],
+    [
+      activeFit,
+      stats,
+      getItemInfo,
+      checkFitCapacity,
+      updateActiveFit,
+      enforceModuleActivationRules,
+      showToast,
+    ],
   );
 
   const handleFillWithModule = useCallback(
@@ -1153,11 +1289,19 @@ export function App() {
         const copies = Array.from({ length: count }, () => structuredClone(cur));
         const next = [...fit.modules];
         next.splice(idx + 1, 0, ...copies);
-        return { ...fit, modules: next };
+        return { ...fit, modules: enforceModuleActivationRules(next, [idx]) };
       });
       showToast(`Filled ${count} remaining ${count === 1 ? 'slot' : 'slots'} with ${info.name}`);
     },
-    [activeFit, stats, getItemInfo, checkFitCapacity, updateActiveFit, showToast],
+    [
+      activeFit,
+      stats,
+      getItemInfo,
+      checkFitCapacity,
+      updateActiveFit,
+      enforceModuleActivationRules,
+      showToast,
+    ],
   );
 
   const handleRemoveModules = useCallback(

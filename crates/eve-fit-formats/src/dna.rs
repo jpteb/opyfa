@@ -123,12 +123,34 @@ pub fn parse_dna(input: &str, sde: &SdeBundle) -> Result<FitState, DnaError> {
                 quantity: qty,
             });
         } else if let Some(slot) = sde.slot_for_type(tid) {
-            let state = if sde.is_active_module(tid) {
-                ModuleState::Active
-            } else {
-                ModuleState::Online
-            };
+            let max_active = sde.max_group_active(tid);
+            let is_active_type = sde.is_active_module(tid) && !sde.is_cloaking_device(tid);
             for _ in 0..qty {
+                let state = if is_active_type {
+                    let exceeds_active_limit = max_active.is_some_and(|limit| {
+                        let already_active = fit
+                            .modules
+                            .iter()
+                            .filter(|m| {
+                                m.state.is_active_or_higher()
+                                    && sde
+                                        .numeric
+                                        .types
+                                        .get(&m.type_id)
+                                        .map(|t| t.group_id == rec.group_id)
+                                        .unwrap_or(false)
+                            })
+                            .count() as u32;
+                        already_active >= limit
+                    });
+                    if exceeds_active_limit {
+                        ModuleState::Online
+                    } else {
+                        ModuleState::Active
+                    }
+                } else {
+                    ModuleState::Online
+                };
                 fit.modules.push(FittedModule {
                     type_id: tid,
                     slot,

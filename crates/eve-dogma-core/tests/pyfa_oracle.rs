@@ -280,3 +280,143 @@ fn verify_triglavian_spool_up_and_cross_version_delta() {
         delta.armor_ehp_delta
     );
 }
+
+#[test]
+fn verify_mwd_and_afterburner_cannot_both_be_active() {
+    let engine = DogmaEngine::new(load_sde(2710450));
+
+    let mut fit_mwd_only = FitState::new(587, "Rifter MWD");
+    fit_mwd_only.modules.push(FittedModule {
+        type_id: 5973, // 5MN Y-T8 Compact Microwarpdrive
+        slot: SlotType::Mid,
+        state: ModuleState::Active,
+        charge_type_id: None,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    });
+    fit_mwd_only.modules.push(FittedModule {
+        type_id: 5975, // 1MN Afterburner II (Online only)
+        slot: SlotType::Mid,
+        state: ModuleState::Online,
+        charge_type_id: None,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    });
+    let mwd_only_stats = engine.calculate(&fit_mwd_only);
+
+    // Force both MWD and AB to Active — engine must clamp the second prop mod to Online
+    let mut fit_both = fit_mwd_only.clone();
+    fit_both.modules[1].state = ModuleState::Active;
+    let both_stats = engine.calculate(&fit_both);
+
+    assert!(
+        (both_stats.navigation.max_velocity_ms - mwd_only_stats.navigation.max_velocity_ms).abs()
+            < 1e-6,
+        "MWD + AB must not stack velocity: both={:.2} vs mwd_only={:.2}",
+        both_stats.navigation.max_velocity_ms,
+        mwd_only_stats.navigation.max_velocity_ms
+    );
+    assert!(
+        (both_stats.capacitor.total_drain_gjs - mwd_only_stats.capacitor.total_drain_gjs).abs()
+            < 1e-6,
+        "Clamped second prop mod must not drain capacitor"
+    );
+}
+
+#[test]
+fn verify_cloak_suppresses_all_other_active_modules() {
+    let mut sde = load_sde(2710450);
+    // Insert a Cloaking Device (group 330) into the sample SDE
+    sde.numeric.types.insert(
+        11577,
+        eve_dogma_core::TypeRecord {
+            type_id: 11577,
+            group_id: eve_dogma_core::constants::groups::CLOAKING_DEVICE,
+            category_id: eve_dogma_core::constants::categories::MODULE,
+            market_group_id: None,
+            mass: 0.0,
+            volume: 5.0,
+            capacity: 0.0,
+            radius: 0.0,
+            meta_group_id: Some(2),
+            variation_parent_type_id: None,
+            published: true,
+        },
+    );
+    sde.strings
+        .type_names
+        .insert(11577, "Improved Cloaking Device II".to_string());
+    sde.numeric.type_dogma.insert(
+        11577,
+        eve_dogma_core::TypeDogma {
+            attributes: vec![
+                (eve_dogma_core::constants::attrs::CPU, 60.0),
+                (eve_dogma_core::constants::attrs::POWER, 1.0),
+            ],
+            effects: vec![
+                (eve_dogma_core::constants::effects::HI_POWER, false),
+                (eve_dogma_core::constants::effects::ONLINE, false),
+            ],
+        },
+    );
+
+    let engine = DogmaEngine::new(sde);
+    let mut fit = FitState::new(587, "Rifter Cloak");
+    fit.modules.push(FittedModule {
+        type_id: 11577, // Cloaking Device
+        slot: SlotType::High,
+        state: ModuleState::Online,
+        charge_type_id: None,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    });
+    fit.modules.push(FittedModule {
+        type_id: 2881, // 200mm AutoCannon II
+        slot: SlotType::High,
+        state: ModuleState::Active,
+        charge_type_id: Some(21898), // Republic Fleet Phased Plasma S
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    });
+    fit.modules.push(FittedModule {
+        type_id: 5973, // 5MN MWD
+        slot: SlotType::Mid,
+        state: ModuleState::Active,
+        charge_type_id: None,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    });
+
+    let uncloaked = engine.calculate(&fit);
+    assert!(uncloaked.offense.total_dps > 10.0);
+    assert!(uncloaked.navigation.max_velocity_ms > 1500.0);
+
+    // Activate cloak while leaving turret & MWD marked Active: engine must suppress both to Online
+    fit.modules[0].state = ModuleState::Active;
+    let cloaked = engine.calculate(&fit);
+    assert!(
+        cloaked.offense.total_dps.abs() < 1e-6,
+        "Active cloak must suppress turret DPS (got {:.2})",
+        cloaked.offense.total_dps
+    );
+    assert!(
+        cloaked.navigation.max_velocity_ms < 600.0,
+        "Active cloak must suppress MWD speed boost (got {:.2})",
+        cloaked.navigation.max_velocity_ms
+    );
+    assert!(
+        cloaked.capacitor.total_drain_gjs.abs() < 1e-6,
+        "Active cloak must suppress active module cap drain"
+    );
+}
+

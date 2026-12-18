@@ -47,6 +47,9 @@ pub mod groups {
     pub const REACTIVE_ARMOR_HARDENER: u32 = 1150;
     pub const STRATEGIC_CRUISER: u32 = 963;
     pub const SMARTBOMB: u32 = 72;
+    pub const PROPULSION_MODULE: u32 = 46;
+    pub const CLOAKING_DEVICE: u32 = 330;
+    pub const COMMAND_BURST: u32 = 1770;
 }
 
 /// Well-known EVE Dogma Attribute IDs (CCP SDE IDs).
@@ -77,6 +80,7 @@ pub mod attrs {
     pub const RIG_SLOTS: u32 = 1137;
     pub const UPGRADE_COST: u32 = 1153;
     pub const RIG_SIZE: u32 = 1547;
+    pub const MAX_GROUP_ACTIVE: u32 = 763;
     pub const MAX_GROUP_FITTED: u32 = 1544;
     pub const MAX_SUBSYSTEMS: u32 = 1367;
     pub const SUBSYSTEM_SLOT: u32 = 1366;

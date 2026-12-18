@@ -95,12 +95,63 @@ impl DogmaEngine {
         self.calculate_with_external(fit, &[], &[])
     }
 
+    /// Resolve effective module states enforcing EVE Online activation exclusivity:
+    /// 1. While a Cloaking Device (group 330) is active, no other module may be active
+    ///    (all other active/overheated modules are treated as `Online`).
+    /// 2. At most `max_group_active` modules in any limited group (notably group 46
+    ///    Propulsion Modules: Afterburners & Microwarpdrives, limit 1) may be active at once.
+    fn effective_module_states(&self, fit: &FitState) -> Vec<ModuleState> {
+        let mut states: Vec<ModuleState> = fit.modules.iter().map(|m| m.state).collect();
+
+        // 1. Cloak exclusivity: if any cloak is active, only the first active cloak stays active
+        // and all other active/overheated modules drop to Online.
+        let active_cloak_idx = fit
+            .modules
+            .iter()
+            .enumerate()
+            .find(|&(_, m)| {
+                m.state.is_active_or_higher() && self.sde.is_cloaking_device(m.type_id)
+            })
+            .map(|(idx, _)| idx);
+
+        if let Some(cloak_idx) = active_cloak_idx {
+            for (idx, st) in states.iter_mut().enumerate() {
+                if idx != cloak_idx && st.is_active_or_higher() {
+                    *st = ModuleState::Online;
+                }
+            }
+            return states;
+        }
+
+        // 2. Per-group maxGroupActive enforcement (e.g. only 1 Propulsion Module active at once).
+        let mut active_per_group: HashMap<u32, u32> = HashMap::new();
+        for (idx, m) in fit.modules.iter().enumerate() {
+            if !states[idx].is_active_or_higher() {
+                continue;
+            }
+            let Some(rec) = self.sde.numeric.types.get(&m.type_id) else {
+                continue;
+            };
+            if let Some(limit) = self.sde.max_group_active(m.type_id) {
+                let count = active_per_group.entry(rec.group_id).or_insert(0);
+                if *count >= limit {
+                    states[idx] = ModuleState::Online;
+                } else {
+                    *count += 1;
+                }
+            }
+        }
+
+        states
+    }
+
     /// Solve a standalone fit (hull, skills, modules/charges, drones, implants, boosters — no
     /// recursion into external fits) and return its converged Dogma nodes so external ships can
     /// project hull/skill/rig/implant-bonused modules and command bursts onto a target fit.
     fn solve_fit_nodes_standalone(&self, fit: &FitState) -> Option<HashMap<NodeId, ItemNode>> {
         let ship_rec = self.sde.numeric.types.get(&fit.ship_type_id)?;
         let mut nodes: HashMap<NodeId, ItemNode> = HashMap::new();
+        let eff_states = self.effective_module_states(fit);
 
         let mut char_base = HashMap::new();
         char_base.insert(attrs::MAX_ACTIVE_DRONES, 0.0);
@@ -150,6 +201,7 @@ impl DogmaEngine {
             if !self.sde.numeric.types.contains_key(&m.type_id) {
                 continue;
             }
+            let st = eff_states[idx];
             let charge_node_id = m
                 .charge_type_id
                 .filter(|cid| self.sde.numeric.types.contains_key(cid))
@@ -157,14 +209,14 @@ impl DogmaEngine {
             let mod_node = self.make_node(
                 NodeId::Module(idx),
                 m.type_id,
-                m.state,
+                st,
                 Some(&m.mutaplasmid_overrides),
                 charge_node_id,
             );
             nodes.insert(NodeId::Module(idx), mod_node);
             if let (Some(cid), Some(cnid)) = (m.charge_type_id, charge_node_id) {
                 let charge_node =
-                    self.make_node(cnid, cid, m.state, None, Some(NodeId::Module(idx)));
+                    self.make_node(cnid, cid, st, None, Some(NodeId::Module(idx)));
                 nodes.insert(cnid, charge_node);
             }
         }
@@ -323,6 +375,7 @@ impl DogmaEngine {
 
         // Track module availability for graceful degradation
         let mut module_available = vec![false; fit.modules.len()];
+        let eff_states = self.effective_module_states(fit);
 
         // Fitted modules & paired charges
         for (idx, m) in fit.modules.iter().enumerate() {
@@ -339,6 +392,7 @@ impl DogmaEngine {
                 continue;
             }
             module_available[idx] = true;
+            let st = eff_states[idx];
 
             let charge_node_id = m.charge_type_id.and_then(|cid| {
                 if self.sde.numeric.types.contains_key(&cid) {
@@ -360,7 +414,7 @@ impl DogmaEngine {
             let mod_node = self.make_node(
                 NodeId::Module(idx),
                 m.type_id,
-                m.state,
+                st,
                 Some(&m.mutaplasmid_overrides),
                 charge_node_id,
             );
@@ -368,7 +422,7 @@ impl DogmaEngine {
 
             if let (Some(cid), Some(cnid)) = (m.charge_type_id, charge_node_id) {
                 let charge_node =
-                    self.make_node(cnid, cid, m.state, None, Some(NodeId::Module(idx)));
+                    self.make_node(cnid, cid, st, None, Some(NodeId::Module(idx)));
                 nodes.insert(cnid, charge_node);
             }
         }
@@ -1329,13 +1383,13 @@ impl DogmaEngine {
         fit: &FitState,
     ) -> Option<[f64; 4]> {
         let mut rah_info: Option<(usize, f64)> = None;
-        for (idx, m) in fit.modules.iter().enumerate() {
-            if !m.state.is_active_or_higher() {
-                continue;
-            }
+        for (idx, _m) in fit.modules.iter().enumerate() {
             let Some(node) = nodes.get(&NodeId::Module(idx)) else {
                 continue;
             };
+            if !node.state.is_active_or_higher() {
+                continue;
+            }
             if node.group_id == groups::REACTIVE_ARMOR_HARDENER
                 || self.sde.has_effect(node.type_id, effects::ADAPTIVE_ARMOR_HARDENER)
             {
@@ -1512,12 +1566,14 @@ impl DogmaEngine {
                 fitting.launcher_hardpoints_used += 1;
             }
 
-            let cpu = if m.state.is_online_or_higher() {
+            let eff_state = node.state;
+
+            let cpu = if eff_state.is_online_or_higher() {
                 node.attr(&self.sde, attrs::CPU)
             } else {
                 0.0
             };
-            let power = if m.state.is_online_or_higher() {
+            let power = if eff_state.is_online_or_higher() {
                 node.attr(&self.sde, attrs::POWER)
             } else {
                 0.0
@@ -1553,7 +1609,7 @@ impl DogmaEngine {
             };
 
             let cap_need = node.attr(&self.sde, attrs::CAPACITOR_NEED);
-            if m.state.is_active_or_higher() && cycle_time_s > 0.0 && cap_need.abs() > 1e-6 {
+            if eff_state.is_active_or_higher() && cycle_time_s > 0.0 && cap_need.abs() > 1e-6 {
                 cap_consumers.push(CapConsumer {
                     cap_need,
                     cycle_time_s,
@@ -1563,7 +1619,7 @@ impl DogmaEngine {
             // Weapon DPS & Volley
             let mut mod_dps = 0.0;
             let mut mod_volley = 0.0;
-            if m.state.is_active_or_higher() && (is_turret || is_launcher) && cycle_time_s > 0.0 {
+            if eff_state.is_active_or_higher() && (is_turret || is_launcher) && cycle_time_s > 0.0 {
                 let charge_node = nodes.get(&NodeId::Charge(idx));
                 let (em, therm, kin, exp) = if let Some(cn) = charge_node {
                     (
@@ -1615,7 +1671,7 @@ impl DogmaEngine {
                     offense.missile_dps += mod_dps;
                     offense.missile_volley += mod_volley;
                 }
-            } else if m.state.is_active_or_higher() && !is_turret && !is_launcher && cycle_time_s > 0.0 {
+            } else if eff_state.is_active_or_higher() && !is_turret && !is_launcher && cycle_time_s > 0.0 {
                 // Smartbombs (group 72) and other direct-damage modules (e.g. Doomsdays / Lances)
                 let em = node.attr(&self.sde, attrs::EM_DAMAGE).max(0.0);
                 let therm = node.attr(&self.sde, attrs::THERMAL_DAMAGE).max(0.0);
@@ -1635,7 +1691,7 @@ impl DogmaEngine {
             }
 
             // Active repair / shield boost
-            if m.state.is_active_or_higher() && cycle_time_s > 0.0 {
+            if eff_state.is_active_or_higher() && cycle_time_s > 0.0 {
                 let sb = node.attr(&self.sde, attrs::SHIELD_BONUS);
                 if sb > 0.0 {
                     shield_boost_hps += sb / cycle_time_s;
@@ -1693,7 +1749,7 @@ impl DogmaEngine {
                 .map(|cn| cn.attr(&self.sde, attrs::CAPACITOR_BONUS))
                 .unwrap_or(0.0);
             let nos_transfer = node.attr(&self.sde, attrs::POWER_TRANSFER_AMOUNT);
-            let cap_rate_gjs = if m.state.is_active_or_higher() && cycle_time_s > 0.0 {
+            let cap_rate_gjs = if eff_state.is_active_or_higher() && cycle_time_s > 0.0 {
                 if charge_cap_bonus > 0.0 {
                     let shots = charge_count.max(1) as f64;
                     let total_time = shots * cycle_time_s + reload_time_s.max(0.0);
@@ -1770,7 +1826,7 @@ impl DogmaEngine {
             let hr_val = node.attr(&self.sde, attrs::STRUCTURE_DAMAGE_AMOUNT);
 
             let (misc_info, misc_tooltip) = if is_rah {
-                if m.state.is_active_or_higher() {
+                if eff_state.is_active_or_higher() {
                     if let Some(r) = rah_res {
                         let f = |x: f64| {
                             let pct = (x * 100.0 * 10.0).round() / 10.0;
@@ -1972,7 +2028,7 @@ impl DogmaEngine {
                     };
                     Some(RackHeatModule {
                         module_index: i,
-                        is_overheated: m.state == ModuleState::Overheated,
+                        is_overheated: node.state == ModuleState::Overheated,
                         hp,
                         heat_damage: hd,
                         heat_absorbtion: node.attr(&self.sde, attrs::HEAT_ABSORBTION_RATE_MODIFIER),
