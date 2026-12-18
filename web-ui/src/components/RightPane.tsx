@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { formatIsk } from '../esi/marketPrices';
 import type { DamageProfile, FitState, ShipStats, StatsDelta } from '../types';
 
@@ -87,6 +87,8 @@ export const RightPane: React.FC<RightPaneProps> = ({
   onChangeDamageProfile,
   getPrice,
 }) => {
+  const [offenseView, setOffenseView] = useState<'dps' | 'mining'>('dps');
+
   if (!stats) {
     return (
       <aside className="pane right-pane" aria-label="Ship Statistics">
@@ -96,6 +98,16 @@ export const RightPane: React.FC<RightPaneProps> = ({
   }
 
   const { fitting, offense, defense, capacitor, targeting, navigation, drones } = stats;
+  const mining = stats.mining ?? {
+    miner_yield_m3s: 0,
+    drone_yield_m3s: 0,
+    total_yield_m3s: 0,
+    miner_drain_m3s: 0,
+    drone_drain_m3s: 0,
+    total_drain_m3s: 0,
+  };
+  const miningEfficiencyPct =
+    mining.total_drain_m3s > 0 ? (mining.total_yield_m3s / mining.total_drain_m3s) * 100 : 100;
   const totalDpsForBar = Math.max(offense.total_dps, 0.001);
 
   const shipPrice = fit ? (getPrice(fit.ship_type_id) ?? 0) : 0;
@@ -168,55 +180,118 @@ export const RightPane: React.FC<RightPaneProps> = ({
         />
       </section>
 
-      {/* Offense */}
+      {/* Offense / Mining Yield (Pyfa-style toggle) */}
       <section className="stat-section">
         <div className="stat-section-head">
-          <h2>Firepower</h2>
-          <span className="mono stat-primary">
-            {offense.total_dps.toFixed(1)} DPS
-            {delta && <DeltaTag value={delta.dps_delta} />}
-          </span>
-        </div>
-        <div className="kv-grid">
-          <div className="kv-row">
-            <span>Volley</span>
-            <span className="mono">
-              {fmtNum(offense.total_volley, 0)}
-              {delta && <DeltaTag value={delta.volley_delta} digits={0} />}
-            </span>
-          </div>
-          <div className="kv-row">
-            <span>Turret / Missile</span>
-            <span className="mono">
-              {offense.turret_dps.toFixed(1)} / {offense.missile_dps.toFixed(1)}
-            </span>
-          </div>
-          <div className="kv-row">
-            <span>Drone DPS</span>
-            <span className="mono">{offense.drone_dps.toFixed(1)}</span>
-          </div>
-          {(offense.smartbomb_dps ?? 0) > 0 && (
-            <div className="kv-row">
-              <span>Smartbomb DPS</span>
-              <span className="mono">{(offense.smartbomb_dps ?? 0).toFixed(1)}</span>
+          <div className="stat-section-head-left">
+            <h2>{offenseView === 'dps' ? 'Firepower' : 'Mining Yield'}</h2>
+            <div className="offense-mode-switch" role="group" aria-label="Toggle Firepower or Mining Yield">
+              <button
+                type="button"
+                className={offenseView === 'dps' ? 'active' : ''}
+                onClick={() => setOffenseView('dps')}
+                title="Show Firepower (DPS & Volley)"
+              >
+                DPS
+              </button>
+              <button
+                type="button"
+                className={offenseView === 'mining' ? 'active' : ''}
+                onClick={() => setOffenseView('mining')}
+                title="Show Mining Yield (m³/s & Residue)"
+              >
+                Mine
+              </button>
             </div>
+          </div>
+          {offenseView === 'dps' ? (
+            <span className="mono stat-primary">
+              {offense.total_dps.toFixed(1)} DPS
+              {delta && <DeltaTag value={delta.dps_delta} />}
+            </span>
+          ) : (
+            <span
+              className="mono stat-primary"
+              title={`${mining.total_yield_m3s.toFixed(2)} m³/s (${fmtNum(mining.total_yield_m3s * 3600, 0)} m³/h) · ${miningEfficiencyPct.toFixed(1)}% efficiency`}
+            >
+              {mining.total_yield_m3s.toFixed(1)} m³/s
+            </span>
           )}
         </div>
-        {offense.total_dps > 0 && (
-          <div className="dmg-bar" title="Damage type split (EM / Therm / Kin / Exp)">
-            <div className="dmg-em" style={{ width: `${(offense.em_dps / totalDpsForBar) * 100}%` }} />
+
+        {offenseView === 'dps' ? (
+          <>
+            <div className="kv-grid">
+              <div className="kv-row">
+                <span>Volley</span>
+                <span className="mono">
+                  {fmtNum(offense.total_volley, 0)}
+                  {delta && <DeltaTag value={delta.volley_delta} digits={0} />}
+                </span>
+              </div>
+              <div className="kv-row">
+                <span>Turret / Missile</span>
+                <span className="mono">
+                  {offense.turret_dps.toFixed(1)} / {offense.missile_dps.toFixed(1)}
+                </span>
+              </div>
+              <div className="kv-row">
+                <span>Drone DPS</span>
+                <span className="mono">{offense.drone_dps.toFixed(1)}</span>
+              </div>
+              {(offense.smartbomb_dps ?? 0) > 0 && (
+                <div className="kv-row">
+                  <span>Smartbomb DPS</span>
+                  <span className="mono">{(offense.smartbomb_dps ?? 0).toFixed(1)}</span>
+                </div>
+              )}
+            </div>
+            {offense.total_dps > 0 && (
+              <div className="dmg-bar" title="Damage type split (EM / Therm / Kin / Exp)">
+                <div className="dmg-em" style={{ width: `${(offense.em_dps / totalDpsForBar) * 100}%` }} />
+                <div
+                  className="dmg-th"
+                  style={{ width: `${(offense.thermal_dps / totalDpsForBar) * 100}%` }}
+                />
+                <div
+                  className="dmg-ki"
+                  style={{ width: `${(offense.kinetic_dps / totalDpsForBar) * 100}%` }}
+                />
+                <div
+                  className="dmg-ex"
+                  style={{ width: `${(offense.explosive_dps / totalDpsForBar) * 100}%` }}
+                />
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="kv-grid">
+            <div className="kv-row">
+              <span>Miner / Drone</span>
+              <span className="mono">
+                {mining.miner_yield_m3s.toFixed(1)} / {mining.drone_yield_m3s.toFixed(1)} m³/s
+              </span>
+            </div>
+            <div className="kv-row">
+              <span>Yield / Hour</span>
+              <span className="mono">{fmtNum(mining.total_yield_m3s * 3600, 0)} m³/h</span>
+            </div>
             <div
-              className="dmg-th"
-              style={{ width: `${(offense.thermal_dps / totalDpsForBar) * 100}%` }}
-            />
+              className="kv-row"
+              title={`Total asteroid drain including expected residue: ${fmtNum(mining.total_drain_m3s * 3600, 0)} m³/h`}
+            >
+              <span>Asteroid Drain</span>
+              <span className="mono">{mining.total_drain_m3s.toFixed(1)} m³/s</span>
+            </div>
             <div
-              className="dmg-ki"
-              style={{ width: `${(offense.kinetic_dps / totalDpsForBar) * 100}%` }}
-            />
-            <div
-              className="dmg-ex"
-              style={{ width: `${(offense.explosive_dps / totalDpsForBar) * 100}%` }}
-            />
+              className="kv-row"
+              title="Effective yield divided by total asteroid drain (100% = zero residue)"
+            >
+              <span>Efficiency</span>
+              <span className="mono">
+                {mining.total_drain_m3s > 0 ? `${miningEfficiencyPct.toFixed(1)}%` : '—'}
+              </span>
+            </div>
           </div>
         )}
       </section>

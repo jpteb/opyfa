@@ -54,6 +54,8 @@ pub mod groups {
     pub const STASIS_WEB: u32 = 65;
     pub const WARP_DISRUPT_FIELD_GENERATOR: u32 = 899;
     pub const STASIS_GRAPPLER: u32 = 1672;
+    pub const MINING_CRYSTAL: u32 = 482;
+    pub const MERCOXIT_MINING_CRYSTAL: u32 = 663;
 }
 
 /// Well-known EVE Dogma Attribute IDs (CCP SDE IDs).
@@ -217,6 +219,13 @@ pub mod attrs {
 
     // Ancillary Repair / Boosters
     pub const CHARGED_ARMOR_DAMAGE_MULTIPLIER: u32 = 1886;
+
+    // Mining Yield, Residue & Crits
+    pub const MINING_AMOUNT: u32 = 77;
+    pub const MINING_WASTED_VOLUME_MULTIPLIER: u32 = 3153;
+    pub const MINING_WASTE_PROBABILITY: u32 = 3154;
+    pub const MINING_CRIT_CHANCE: u32 = 5967;
+    pub const MINING_CRIT_BONUS_YIELD: u32 = 5969;
 
     // Implants & Boosters
     pub const IMPLANTNESS: u32 = 331;

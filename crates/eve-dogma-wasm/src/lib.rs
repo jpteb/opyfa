@@ -488,16 +488,23 @@ impl WasmDogmaEngine {
 
     /// Return Pyfa-style grouped compatible charges for a module `type_id`
     /// (top-level groups sorted Long Range -> Short Range for turret ammo, with T1+Faction
-    /// submenus sorted Less Damage -> More Damage, and standalone T2 ammo leaves).
+    /// submenus sorted Less Damage -> More Damage, standalone T2 combat ammo leaves, and
+    /// ore-grouped mining crystals sorted Asteroids -> Moon Ores -> Triglavian/Abyssal).
     pub fn get_grouped_charges(&self, module_type_id: u32) -> Result<JsValue, JsValue> {
+        to_js(&self.compute_grouped_charges(module_type_id))
+    }
+}
+
+impl WasmDogmaEngine {
+    fn compute_grouped_charges(&self, module_type_id: u32) -> GroupedChargesJs {
         let sde = self.engine.sde();
         let charge_ids = sde.compatible_charges(module_type_id);
         if charge_ids.is_empty() {
-            return to_js(&GroupedChargesJs {
+            return GroupedChargesJs {
                 top_label: None,
                 bottom_label: None,
                 groups: Vec::new(),
-            });
+            };
         }
 
         let total_damage = |tid: u32| -> f64 {
@@ -537,25 +544,40 @@ impl WasmDogmaEngine {
         let has_varying_range = max_rm - min_rm > 1e-6;
         let has_varying_cap = max_cap > 0.0 && (max_cap - min_cap > 1e-6);
 
+        let is_mining_crystal = |tid: u32| -> bool {
+            sde.numeric
+                .types
+                .get(&tid)
+                .map(|r| {
+                    r.group_id == eve_dogma_core::constants::groups::MINING_CRYSTAL
+                        || r.group_id == eve_dogma_core::constants::groups::MERCOXIT_MINING_CRYSTAL
+                })
+                .unwrap_or(false)
+        };
+        let all_mining_crystals = charge_ids.iter().all(|&tid| is_mining_crystal(tid));
+
         let charge_set: HashSet<u32> = charge_ids.iter().copied().collect();
         let mut grouped: HashMap<u32, Vec<u32>> = HashMap::new();
 
         for &tid in &charge_ids {
             let rec = &sde.numeric.types[&tid];
-            // Tech II ammo (Spike, Javelin, Hail, Barrage, Scorch, Fury, Precision, etc.)
+            let crystal = is_mining_crystal(tid);
+            // Tech II combat ammo (Spike, Javelin, Hail, Barrage, Scorch, Fury, Precision, etc.)
             // stands as its own top-level leaf entry, just like in Pyfa.
-            if rec.meta_group_id == Some(2) {
+            // Mining crystals, however, group both T1 and T2 (Type A/B/C I & II) under their ore category.
+            if !crystal && rec.meta_group_id == Some(2) {
                 grouped.entry(tid).or_default().push(tid);
                 continue;
             }
             let parent = rec.variation_parent_type_id.unwrap_or(tid);
             let group_key = if charge_set.contains(&parent)
-                && sde
-                    .numeric
-                    .types
-                    .get(&parent)
-                    .and_then(|p| p.meta_group_id)
-                    != Some(2)
+                && (crystal
+                    || sde
+                        .numeric
+                        .types
+                        .get(&parent)
+                        .and_then(|p| p.meta_group_id)
+                        != Some(2))
             {
                 parent
             } else {
@@ -564,9 +586,84 @@ impl WasmDogmaEngine {
             grouped.entry(group_key).or_default().push(tid);
         }
 
+        let mining_crystal_label = |rep_name: &str| -> String {
+            if let Some(prefix) = rep_name.split(" Mining Crystal").next() {
+                let trimmed = prefix.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+            rep_name.to_string()
+        };
+
+        let mining_crystal_ore_rank = |label: &str| -> u8 {
+            let l = label.to_lowercase();
+            // 1. Standard Asteroids: simplest -> most specialized
+            if l.starts_with("simple") {
+                0
+            } else if l.starts_with("coherent") {
+                1
+            } else if l.starts_with("variegated") {
+                2
+            } else if l.starts_with("complex") {
+                3
+            } else if l.starts_with("mercoxit") {
+                4
+            } else if l.starts_with("erratic") {
+                5
+            } else if l.contains("asteroid") && !l.contains("abyssal") && !l.contains("triglavian") {
+                6
+            // 2. Moon Ores: simplest (R4 Ubiquitous) -> most specialized (R64 Exceptional)
+            } else if l.starts_with("ubiquitous") {
+                10
+            } else if l.starts_with("common") {
+                11
+            } else if l.starts_with("uncommon") {
+                12
+            } else if l.starts_with("rare") {
+                13
+            } else if l.starts_with("exceptional") {
+                14
+            } else if l.contains("moon") {
+                15
+            // 3. Triglavian / Abyssal Asteroids last
+            } else if l.contains("abyssal") || l.contains("triglavian") {
+                20
+            } else {
+                30
+            }
+        };
+
+        let crystal_variant_rank = |tid: u32| -> (u8, u8) {
+            let name = sde.type_name(tid).to_lowercase();
+            let letter_rank = if name.contains("type a") {
+                0
+            } else if name.contains("type b") {
+                1
+            } else if name.contains("type c") {
+                2
+            } else {
+                3
+            };
+            let tier_rank = if sde
+                .numeric
+                .types
+                .get(&tid)
+                .and_then(|r| r.meta_group_id)
+                == Some(2)
+                || name.ends_with(" ii")
+            {
+                1
+            } else {
+                0
+            };
+            (letter_rank, tier_rank)
+        };
+
         struct GroupSortEntry {
             rep_id: u32,
             is_t2: bool,
+            ore_rank: u8,
             eff_range: f64,
             raw_range: f64,
             base_dmg: f64,
@@ -585,8 +682,14 @@ impl WasmDogmaEngine {
                     max_d = max_d.max(d);
                 }
                 let has_varying_dmg = max_d > 0.0 && (max_d - min_d > 1e-6);
+                let group_is_crystal = is_mining_crystal(rep_id);
 
                 tids.sort_by(|&a, &b| {
+                    if group_is_crystal {
+                        return crystal_variant_rank(a)
+                            .cmp(&crystal_variant_rank(b))
+                            .then_with(|| sde.type_name(a).cmp(&sde.type_name(b)));
+                    }
                     let ta = &sde.numeric.types[&a];
                     let tb = &sde.numeric.types[&b];
                     if has_varying_dmg {
@@ -622,16 +725,28 @@ impl WasmDogmaEngine {
                 let fm = falloff_mult(rep_id);
                 let variants: Vec<ItemSummaryJs> =
                     tids.into_iter().map(|tid| self.summarize_type(tid)).collect();
+                let raw_label = sde.type_name(rep_id);
+                let label = if group_is_crystal {
+                    mining_crystal_label(&raw_label)
+                } else {
+                    raw_label
+                };
+                let ore_rank = if group_is_crystal {
+                    mining_crystal_ore_rank(&label)
+                } else {
+                    255
+                };
 
                 GroupSortEntry {
                     rep_id,
                     is_t2: rep_rec.meta_group_id == Some(2),
+                    ore_rank,
                     eff_range: rm * fm,
                     raw_range: rm,
                     base_dmg: total_damage(rep_id),
                     cap_val: cap_bonus(rep_id),
                     group: ChargeGroupJs {
-                        label: sde.type_name(rep_id),
+                        label,
                         sub_top_label,
                         sub_bottom_label,
                         variants,
@@ -640,7 +755,13 @@ impl WasmDogmaEngine {
             })
             .collect();
 
-        if has_varying_range {
+        if all_mining_crystals {
+            entries.sort_by(|a, b| {
+                a.ore_rank
+                    .cmp(&b.ore_rank)
+                    .then_with(|| a.group.label.cmp(&b.group.label))
+            });
+        } else if has_varying_range {
             entries.sort_by(|a, b| {
                 b.eff_range
                     .partial_cmp(&a.eff_range)
@@ -673,7 +794,9 @@ impl WasmDogmaEngine {
             });
         }
 
-        let (top_label, bottom_label) = if has_varying_range {
+        let (top_label, bottom_label) = if all_mining_crystals {
+            (None, None)
+        } else if has_varying_range {
             (Some("Long Range"), Some("Short Range"))
         } else if has_varying_cap {
             (Some("Small"), Some("Large"))
@@ -681,12 +804,16 @@ impl WasmDogmaEngine {
             (None, None)
         };
 
-        to_js(&GroupedChargesJs {
+        GroupedChargesJs {
             top_label,
             bottom_label,
             groups: entries.into_iter().map(|e| e.group).collect(),
-        })
+        }
     }
+}
+
+#[wasm_bindgen]
+impl WasmDogmaEngine {
 
     /// Calculate full `ShipStats` snapshot for a `FitState` passed as JS object.
     pub fn calculate_fit(&self, fit_js: JsValue) -> Result<JsValue, JsValue> {
@@ -919,4 +1046,65 @@ fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Serialization error: {e}")))?;
     js_sys::JSON::parse(&json_str)
         .map_err(|e| JsValue::from_str(&format!("JSON.parse error: {e:?}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mining_crystals_group_t1_and_t2_and_sort_asteroids_moon_triglavian() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web-ui/public/sde/sde-3857798.bin.zst");
+        if !path.exists() {
+            return;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let sde = SdeBundle::from_zstd_bytes(&bytes).unwrap();
+        let name_idx = sde.build_name_index();
+        let dcsm2 = name_idx["modulated deep core strip miner ii"];
+        let wasm = WasmDogmaEngine {
+            engine: DogmaEngine::new(sde),
+            market_group_items: HashMap::new(),
+            variation_counts: HashMap::new(),
+        };
+
+        let grouped = wasm.compute_grouped_charges(dcsm2);
+        let labels: Vec<&str> = grouped.groups.iter().map(|g| g.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Simple Asteroid",
+                "Coherent Asteroid",
+                "Variegated Asteroid",
+                "Complex Asteroid",
+                "Mercoxit Asteroid",
+                "Erratic Ore",
+                "Ubiquitous Moon",
+                "Common Moon",
+                "Uncommon Moon",
+                "Rare Moon",
+                "Exceptional Moon",
+                "Abyssal Asteroid",
+            ]
+        );
+
+        // Every ore category must contain all 6 variants (Type A/B/C I & II), with zero orphaned T2 leaves
+        for g in &grouped.groups {
+            assert_eq!(
+                g.variants.len(),
+                6,
+                "Ore category '{}' should contain 6 crystals (A/B/C I & II), got {:?}",
+                g.label,
+                g.variants.iter().map(|v| &v.name).collect::<Vec<_>>()
+            );
+            let names: Vec<&str> = g.variants.iter().map(|v| v.name.as_str()).collect();
+            assert!(names[0].ends_with("Type A I"), "got {}", names[0]);
+            assert!(names[1].ends_with("Type A II"), "got {}", names[1]);
+            assert!(names[2].ends_with("Type B I"), "got {}", names[2]);
+            assert!(names[3].ends_with("Type B II"), "got {}", names[3]);
+            assert!(names[4].ends_with("Type C I"), "got {}", names[4]);
+            assert!(names[5].ends_with("Type C II"), "got {}", names[5]);
+        }
+    }
 }

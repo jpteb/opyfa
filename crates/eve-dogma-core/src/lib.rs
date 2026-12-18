@@ -22,6 +22,6 @@ pub use sde::{
 };
 pub use stats::{
     CapacitorStats, DefenseStats, DroneStats, FitWarning, FittingResources, LayerStats,
-    ModuleComputedStats, NavigationStats, OffenseStats, ResistanceProfile, ShipStats, StatsDelta,
-    TargetingStats,
+    MiningStats, ModuleComputedStats, NavigationStats, OffenseStats, ResistanceProfile, ShipStats,
+    StatsDelta, TargetingStats,
 };

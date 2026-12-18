@@ -285,6 +285,14 @@ export interface ShipStats {
     kinetic_dps: number;
     explosive_dps: number;
   };
+  mining?: {
+    miner_yield_m3s: number;
+    drone_yield_m3s: number;
+    total_yield_m3s: number;
+    miner_drain_m3s: number;
+    drone_drain_m3s: number;
+    total_drain_m3s: number;
+  };
   defense: {
     total_hp: number;
     total_ehp: number;

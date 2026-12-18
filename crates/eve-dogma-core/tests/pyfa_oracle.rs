@@ -1354,6 +1354,81 @@ fn verify_cap_booster_impacts_capacitor_stats() {
     );
 }
 
+#[test]
+fn verify_hulk_mining_yield_crystals_and_drones() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web-ui/public/sde/sde-3857798.bin.zst");
+    if !path.exists() {
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let sde = SdeBundle::from_zstd_bytes(&bytes).unwrap();
+    let name_idx = sde.build_name_index();
+    let engine = DogmaEngine::new(sde);
+
+    let mk = |tid: u32, slot: SlotType, state: ModuleState, cid: Option<u32>| FittedModule {
+        type_id: tid,
+        slot,
+        state,
+        charge_type_id: cid,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    };
+
+    // Hulk with 2x Modulated Strip Miner II + 3x Mining Laser Upgrade II + 5x Mining Drone II
+    let mut hulk = FitState::new(name_idx["hulk"], "Hulk Yield Test");
+    hulk.modules = vec![
+        mk(name_idx["modulated strip miner ii"], SlotType::High, ModuleState::Active, None),
+        mk(name_idx["modulated strip miner ii"], SlotType::High, ModuleState::Active, None),
+        mk(name_idx["mining laser upgrade ii"], SlotType::Low, ModuleState::Online, None),
+        mk(name_idx["mining laser upgrade ii"], SlotType::Low, ModuleState::Online, None),
+        mk(name_idx["mining laser upgrade ii"], SlotType::Low, ModuleState::Online, None),
+    ];
+    hulk.drones = vec![eve_dogma_core::FittedDrone {
+        type_id: name_idx["mining drone ii"],
+        quantity: 5,
+        active_count: 5,
+    }];
+
+    let bare = engine.calculate(&hulk);
+    assert!(bare.mining.miner_yield_m3s > 20.0, "Bare Hulk strip miners should yield >20 m³/s, got {:.2}", bare.mining.miner_yield_m3s);
+    assert!(bare.mining.drone_yield_m3s > 3.0, "5x Mining Drone II should yield >3 m³/s, got {:.2}", bare.mining.drone_yield_m3s);
+    assert!((bare.mining.total_yield_m3s - (bare.mining.miner_yield_m3s + bare.mining.drone_yield_m3s)).abs() < 1e-6);
+    assert!(bare.module_stats[0].misc_info.ends_with("m³/s"));
+
+    // Load Type A II crystals: big yield increase + higher drain with residue
+    let cry_a2 = name_idx["simple asteroid mining crystal type a ii"];
+    hulk.modules[0].charge_type_id = Some(cry_a2);
+    hulk.modules[1].charge_type_id = Some(cry_a2);
+    let with_a2 = engine.calculate(&hulk);
+    assert!(
+        with_a2.mining.miner_yield_m3s > bare.mining.miner_yield_m3s * 1.6,
+        "Type A II crystals must strongly boost mining yield: bare={:.2}, A2={:.2}",
+        bare.mining.miner_yield_m3s,
+        with_a2.mining.miner_yield_m3s
+    );
+    assert!(with_a2.mining.miner_drain_m3s > with_a2.mining.miner_yield_m3s);
+
+    // Load Type B II crystals: faster cycle -> even higher m³/s yield AND higher residue drain
+    let cry_b2 = name_idx["simple asteroid mining crystal type b ii"];
+    hulk.modules[0].charge_type_id = Some(cry_b2);
+    hulk.modules[1].charge_type_id = Some(cry_b2);
+    let with_b2 = engine.calculate(&hulk);
+    assert!(
+        with_b2.mining.miner_yield_m3s > with_a2.mining.miner_yield_m3s * 1.15,
+        "Type B II crystals must yield faster than Type A II: A2={:.2}, B2={:.2}",
+        with_a2.mining.miner_yield_m3s,
+        with_b2.mining.miner_yield_m3s
+    );
+    assert!(
+        with_b2.mining.miner_drain_m3s / with_b2.mining.miner_yield_m3s
+            > with_a2.mining.miner_drain_m3s / with_a2.mining.miner_yield_m3s,
+        "Type B II must have higher residue ratio than Type A II"
+    );
+}
+
 
 
 

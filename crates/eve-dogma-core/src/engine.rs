@@ -8,8 +8,9 @@ use crate::fit::{FitState, ModuleState, SlotType};
 use crate::heat_sim::{default_heat_attenuation, simulate_rack_heat, RackHeatConfig, RackHeatModule};
 use crate::sde::{ModifierDomain, ModifierFunc, ModifierOp, SdeBundle};
 use crate::stats::{
-    DefenseStats, DroneStats, FitWarning, FittingResources, LayerStats, ModuleComputedStats,
-    NavigationStats, OffenseStats, ResistanceProfile, ShipStats, TargetingStats,
+    DefenseStats, DroneStats, FitWarning, FittingResources, LayerStats, MiningStats,
+    ModuleComputedStats, NavigationStats, OffenseStats, ResistanceProfile, ShipStats,
+    TargetingStats,
 };
 
 const STACKING_CONSTANT: f64 = 2.67;
@@ -303,6 +304,7 @@ impl DogmaEngine {
                 ship_name: format!("Unknown Hull #{}", fit.ship_type_id),
                 fitting: FittingResources::default(),
                 offense: OffenseStats::default(),
+                mining: MiningStats::default(),
                 defense: DefenseStats::default(),
                 capacitor: Default::default(),
                 targeting: TargetingStats::default(),
@@ -1745,6 +1747,7 @@ impl DogmaEngine {
         };
 
         let mut offense = OffenseStats::default();
+        let mut mining = MiningStats::default();
         let mut cap_consumers: Vec<CapConsumer> = Vec::new();
         let mut shield_boost_hps = 0.0;
         let mut armor_repair_hps = 0.0;
@@ -1926,7 +1929,28 @@ impl DogmaEngine {
                 1.0
             };
 
-            // Active repair / shield boost
+            // Active repair / shield boost / mining yield & drain
+            let mining_amt = node.attr(&self.sde, attrs::MINING_AMOUNT);
+            let mining_waste_prob =
+                (node.attr(&self.sde, attrs::MINING_WASTE_PROBABILITY) / 100.0).clamp(0.0, 1.0);
+            let mining_waste_mult = node
+                .attr(&self.sde, attrs::MINING_WASTED_VOLUME_MULTIPLIER)
+                .max(0.0);
+            let mining_crit_chance = node
+                .attr(&self.sde, attrs::MINING_CRIT_CHANCE)
+                .clamp(0.0, 1.0);
+            let mining_crit_bonus = node
+                .attr(&self.sde, attrs::MINING_CRIT_BONUS_YIELD)
+                .max(0.0);
+            let (mod_mining_yps, mod_mining_drain) = if mining_amt > 0.0 && cycle_time_s > 0.0 {
+                let base_yps = mining_amt / cycle_time_s;
+                let drain = base_yps * (1.0 + mining_waste_prob * mining_waste_mult);
+                let yps = base_yps * (1.0 + mining_crit_chance * mining_crit_bonus);
+                (yps, drain)
+            } else {
+                (0.0, 0.0)
+            };
+
             if eff_state.is_active_or_higher() && cycle_time_s > 0.0 {
                 let sb = node.attr(&self.sde, attrs::SHIELD_BONUS);
                 if sb > 0.0 {
@@ -1939,6 +1963,10 @@ impl DogmaEngine {
                 let hr = node.attr(&self.sde, attrs::STRUCTURE_DAMAGE_AMOUNT);
                 if hr > 0.0 {
                     hull_repair_hps += hr / cycle_time_s;
+                }
+                if mod_mining_yps > 0.0 {
+                    mining.miner_yield_m3s += mod_mining_yps;
+                    mining.miner_drain_m3s += mod_mining_drain;
                 }
             }
 
@@ -2248,6 +2276,18 @@ impl DogmaEngine {
                     format!("+{} HP/s", fmt_compact(hr_val / cycle_time_s)),
                     "Hull repaired per second (HP/s)".to_string(),
                 )
+            } else if mod_mining_yps > 0.0 {
+                let residue_pct = mining_waste_prob * mining_waste_mult * 100.0;
+                (
+                    format!("+{} m³/s", fmt_compact(mod_mining_yps)),
+                    format!(
+                        "{:.1} m³/cycle · {:.1} m³/s ({:.0} m³/h) · {:.1}% avg residue",
+                        mining_amt,
+                        mod_mining_yps,
+                        mod_mining_yps * 3600.0,
+                        residue_pct
+                    ),
+                )
             } else if !is_turret && !is_launcher {
                 // Damage upgrade mods (MagStab, Gyrostab, BCS, Heat Sink)
                 let dm = node.attrs.get(&attrs::DAMAGE_MULTIPLIER).copied().unwrap_or(0.0);
@@ -2529,6 +2569,29 @@ impl DogmaEngine {
                 offense.thermal_dps += th_v / cycle_s;
                 offense.kinetic_dps += ki_v / cycle_s;
                 offense.explosive_dps += ex_v / cycle_s;
+
+                let drone_mining_amt = node.attr(&self.sde, attrs::MINING_AMOUNT);
+                if drone_mining_amt > 0.0 {
+                    let mining_cycle_s = if duration_ms > 0.0 {
+                        duration_ms / 1000.0
+                    } else {
+                        cycle_s
+                    };
+                    let base_yps = (drone_mining_amt * count) / mining_cycle_s;
+                    let waste_prob = (node.attr(&self.sde, attrs::MINING_WASTE_PROBABILITY) / 100.0)
+                        .clamp(0.0, 1.0);
+                    let waste_mult = node
+                        .attr(&self.sde, attrs::MINING_WASTED_VOLUME_MULTIPLIER)
+                        .max(0.0);
+                    let crit_chance = node
+                        .attr(&self.sde, attrs::MINING_CRIT_CHANCE)
+                        .clamp(0.0, 1.0);
+                    let crit_bonus = node
+                        .attr(&self.sde, attrs::MINING_CRIT_BONUS_YIELD)
+                        .max(0.0);
+                    mining.drone_yield_m3s += base_yps * (1.0 + crit_chance * crit_bonus);
+                    mining.drone_drain_m3s += base_yps * (1.0 + waste_prob * waste_mult);
+                }
             }
         }
 
@@ -2538,6 +2601,8 @@ impl DogmaEngine {
             + offense.missile_volley
             + offense.drone_volley
             + offense.smartbomb_volley;
+        mining.total_yield_m3s = mining.miner_yield_m3s + mining.drone_yield_m3s;
+        mining.total_drain_m3s = mining.miner_drain_m3s + mining.drone_drain_m3s;
 
         // --- Defense ---
         let profile = fit.damage_profile.normalized();
@@ -2716,6 +2781,7 @@ impl DogmaEngine {
             ship_name: self.sde.type_name(fit.ship_type_id),
             fitting,
             offense,
+            mining,
             defense,
             capacitor,
             targeting,

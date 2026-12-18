@@ -13,6 +13,8 @@ pub struct ShipStats {
     pub ship_name: String,
     pub fitting: FittingResources,
     pub offense: OffenseStats,
+    #[serde(default)]
+    pub mining: MiningStats,
     pub defense: DefenseStats,
     pub capacitor: CapacitorStats,
     pub targeting: TargetingStats,
@@ -22,6 +24,22 @@ pub struct ShipStats {
     pub module_stats: Vec<ModuleComputedStats>,
     /// Non-fatal warnings (e.g., missing type_id when evaluating against an older SDE).
     pub warnings: Vec<FitWarning>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MiningStats {
+    /// Effective mining yield from active mining modules (lasers, strip miners, ice/gas harvesters) in m³/s.
+    pub miner_yield_m3s: f64,
+    /// Effective mining yield from active mining/ice/gas drones in m³/s.
+    pub drone_yield_m3s: f64,
+    /// Total effective mining yield in m³/s (`miner_yield_m3s + drone_yield_m3s`).
+    pub total_yield_m3s: f64,
+    /// Asteroid/ice/cloud drain from active mining modules (yield + expected residue) in m³/s.
+    pub miner_drain_m3s: f64,
+    /// Asteroid/ice/cloud drain from active mining drones (yield + expected residue) in m³/s.
+    pub drone_drain_m3s: f64,
+    /// Combined drain (yield + expected residue) in m³/s.
+    pub total_drain_m3s: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
