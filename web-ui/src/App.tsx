@@ -1994,7 +1994,12 @@ export function App() {
                   ...fit,
                   projected_fits: (fit.projected_fits ?? []).filter((_, i) => i !== idx),
                 })),
-              onAddProjected: handleAddProjected,
+              onClearProjected: () =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  projected_fits: [],
+                  projected: [],
+                })),
               onToggleProjected: (idx) =>
                 updateActiveFit((fit) => ({
                   ...fit,
@@ -2034,7 +2039,12 @@ export function App() {
                   ...fit,
                   command_fits: (fit.command_fits ?? []).filter((_, i) => i !== idx),
                 })),
-              onAddCommandBurst: handleAddCommandBurst,
+              onClearCommand: () =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  command_fits: [],
+                  command_bursts: [],
+                })),
               onToggleCommandBurst: (idx) =>
                 updateActiveFit((fit) => ({
                   ...fit,

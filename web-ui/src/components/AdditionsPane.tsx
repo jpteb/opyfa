@@ -50,8 +50,8 @@ export interface AdditionsPaneProps {
   onToggleProjectedFit: (idx: number) => void;
   onUpdateProjectedFitCount: (idx: number, delta: number) => void;
   onRemoveProjectedFit: (idx: number) => void;
-  // Standalone Projected Modules
-  onAddProjected: (typeId: number, defaultChargeId?: number | null) => void;
+  onClearProjected: () => void;
+  // Standalone Projected Modules (legacy / drag-drop rows)
   onToggleProjected: (idx: number) => void;
   onUpdateProjectedCount: (idx: number, delta: number) => void;
   onChangeProjectedCharge: (idx: number, chargeId: number | null) => void;
@@ -60,8 +60,8 @@ export interface AdditionsPaneProps {
   onAddCommandFit: (sourceFitId: string) => void;
   onToggleCommandFit: (idx: number) => void;
   onRemoveCommandFit: (idx: number) => void;
-  // Standalone Command Bursts
-  onAddCommandBurst: (typeId: number, defaultChargeId?: number | null) => void;
+  onClearCommand: () => void;
+  // Standalone Command Bursts (legacy / drag-drop rows)
   onToggleCommandBurst: (idx: number) => void;
   onChangeCommandCharge: (idx: number, chargeId: number | null) => void;
   onRemoveCommandBurst: (idx: number) => void;
@@ -124,22 +124,6 @@ function fmtVol(v: number): string {
   return `${Math.round(v).toLocaleString()} m³`;
 }
 
-// Common EVE Tranquility presets for 1-click standalone Projected & Command Burst testing
-const PROJECTED_PRESETS = [
-  { label: '+ Web II', typeId: 527 }, // Stasis Webifier II
-  { label: '+ Target Painter II', typeId: 19806 }, // Target Painter II
-  { label: '+ Remote Armor Rep II', typeId: 26914 }, // Large Remote Armor Repairer II
-  { label: '+ Remote Shield Boost II', typeId: 3608 }, // Large Remote Shield Booster II
-  { label: '+ Heavy Neut II', typeId: 12271 }, // Heavy Energy Neutralizer II
-];
-
-const COMMAND_PRESETS = [
-  { label: '+ Shield Burst', typeId: 43555, chargeId: 42695 }, // Shield Command Burst II + Shield Harmonizing
-  { label: '+ Armor Burst', typeId: 43552, chargeId: 42832 }, // Armor Command Burst II + Armor Energizing
-  { label: '+ Skirmish Burst', typeId: 43556, chargeId: 42840 }, // Skirmish Command Burst II + Rapid Deployment
-  { label: '+ Info Burst', typeId: 43554, chargeId: 42835 }, // Information Command Burst II + Sensor Optimization
-];
-
 // EVE Command Burst group IDs (1770 = Command Burst)
 const COMMAND_BURST_GROUP_ID = 1770;
 
@@ -179,7 +163,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
   onToggleProjectedFit,
   onUpdateProjectedFitCount,
   onRemoveProjectedFit,
-  onAddProjected,
+  onClearProjected,
   onToggleProjected,
   onUpdateProjectedCount,
   onChangeProjectedCharge,
@@ -187,7 +171,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
   onAddCommandFit,
   onToggleCommandFit,
   onRemoveCommandFit,
-  onAddCommandBurst,
+  onClearCommand,
   onToggleCommandBurst,
   onChangeCommandCharge,
   onRemoveCommandBurst,
@@ -201,16 +185,28 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
   const [quickQuery, setQuickQuery] = useState('');
-  const [selectedProjectedFitId, setSelectedProjectedFitId] = useState('');
-  const [selectedCommandFitId, setSelectedCommandFitId] = useState('');
   const [ctxMenu, setCtxMenu] = useState<
     | { kind: 'drone'; x: number; y: number; index: number }
     | { kind: 'implant'; x: number; y: number; index: number }
     | { kind: 'implant-empty'; x: number; y: number }
+    | { kind: 'projected-empty'; x: number; y: number }
+    | { kind: 'projected-fit'; x: number; y: number; index: number }
+    | { kind: 'projected-mod'; x: number; y: number; index: number }
+    | { kind: 'command-empty'; x: number; y: number }
+    | { kind: 'command-fit'; x: number; y: number; index: number }
+    | { kind: 'command-burst'; x: number; y: number; index: number }
     | null
   >(null);
   const [subMenu, setSubMenu] = useState<
-    | { kind: 'drone-variations' | 'implant-variations' | 'implant-sets'; anchor: AnchorRect }
+    | {
+        kind:
+          | 'drone-variations'
+          | 'implant-variations'
+          | 'implant-sets'
+          | 'projected-fits'
+          | 'command-fits';
+        anchor: AnchorRect;
+      }
     | null
   >(null);
   const [implantGradeSub, setImplantGradeSub] = useState<
@@ -254,15 +250,17 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
   const commandCandidates = otherFits.filter(isCommandFitCandidate);
   const nonCommandCandidates = otherFits.filter((f) => !isCommandFitCandidate(f));
 
-  const effectiveProjectedFitId =
-    selectedProjectedFitId && otherFits.some((f) => f.id === selectedProjectedFitId)
-      ? selectedProjectedFitId
-      : (otherFits[0]?.id ?? '');
-
-  const effectiveCommandFitId =
-    selectedCommandFitId && otherFits.some((f) => f.id === selectedCommandFitId)
-      ? selectedCommandFitId
-      : (commandCandidates[0]?.id ?? otherFits[0]?.id ?? '');
+  // Group otherFits by folder for the Projected Fit right-click submenu
+  const projectedFitsByFolder = (() => {
+    const map = new Map<string, FitState[]>();
+    for (const f of otherFits) {
+      const folder = f.folder || 'Custom';
+      const arr = map.get(folder) ?? [];
+      arr.push(f);
+      map.set(folder, arr);
+    }
+    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
+  })();
 
   const summarizeCommandFit = (src: FitState): string => {
     const bursts = src.modules.filter(
@@ -316,8 +314,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
   ];
 
   const quickResults =
-    quickQuery.trim().length >= 2 &&
-    (activeTab === 'cargo' || activeTab === 'projected' || activeTab === 'command')
+    quickQuery.trim().length >= 2 && activeTab === 'cargo'
       ? searchItems(quickQuery).slice(0, 8)
       : [];
 
@@ -990,93 +987,26 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
               )
             )}
 
-            {/* PROJECTED TAB (Saved Fits primary + standalone modules secondary) */}
+            {/* PROJECTED TAB (right-click to add/manage saved projected fits) */}
             {activeTab === 'projected' && (
-              <div className="additions-tab-stack">
-                <div className="additions-quickbar">
-                  <div className="saved-fit-picker">
-                    <span className="saved-fit-label">Project Saved Fit:</span>
-                    <select
-                      id="select-projected-fit"
-                      className="saved-fit-select"
-                      value={effectiveProjectedFitId}
-                      onChange={(e) => setSelectedProjectedFitId(e.target.value)}
-                      disabled={otherFits.length === 0}
-                      aria-label="Choose saved fit to project"
-                    >
-                      {otherFits.length === 0 ? (
-                        <option value="">No other saved fits</option>
-                      ) : (
-                        otherFits.map((f) => (
-                          <option key={f.id} value={f.id}>
-                            [{getShipName(f.ship_type_id)}] {f.name}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                    <button
-                      id="btn-add-projected-fit"
-                      type="button"
-                      className="tb-btn tb-btn-accent"
-                      disabled={!effectiveProjectedFitId}
-                      onClick={() => {
-                        if (effectiveProjectedFitId) onAddProjectedFit(effectiveProjectedFitId);
-                      }}
-                    >
-                      + Project Fit
-                    </button>
-                  </div>
-
-                  <details className="standalone-details">
-                    <summary className="standalone-summary muted">
-                      Or project standalone unbonused module ({PROJECTED_PRESETS.length} presets / search)
-                    </summary>
-                    <div className="standalone-body">
-                      <div className="preset-row">
-                        {PROJECTED_PRESETS.map((p) => (
-                          <button
-                            key={p.typeId}
-                            type="button"
-                            className="preset-chip"
-                            onClick={() => onAddProjected(p.typeId)}
-                          >
-                            {p.label}
-                          </button>
-                        ))}
-                      </div>
-                      <input
-                        className="additions-search"
-                        type="text"
-                        value={quickQuery}
-                        onChange={(e) => setQuickQuery(e.target.value)}
-                        placeholder="Search standalone module to project (unbonused)..."
-                      />
-                      {quickResults.length > 0 && (
-                        <div className="additions-quick-results">
-                          {quickResults.map((item) => (
-                            <button
-                              key={item.type_id}
-                              type="button"
-                              className="quick-result-btn"
-                              onClick={() => {
-                                onAddProjected(item.type_id);
-                                setQuickQuery('');
-                              }}
-                            >
-                              <span>{item.name}</span>
-                              <span className="muted">{item.group_name}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </details>
-                </div>
-
+              <div
+                className="additions-tab-stack"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setSubMenu(null);
+                  setImplantGradeSub(null);
+                  setCtxMenu({
+                    kind: 'projected-empty',
+                    x: Math.max(8, Math.min(e.clientX, window.innerWidth - 230)),
+                    y: Math.max(8, Math.min(e.clientY, window.innerHeight - 140)),
+                  });
+                }}
+              >
                 {projectedFits.length === 0 && projected.length === 0 ? (
                   <div className="additions-empty muted">
-                    No projected fits or effects. Pick a saved fit above (e.g. a Vindicator, Logi,
-                    or EWAR ship) so its real hull, skill, rig, and implant bonuses apply!
+                    No projected fits. <strong>Right-click here</strong> to project a saved fit
+                    (e.g. a Vindicator, Logi, or EWAR ship) so its real hull, skill, rig, and
+                    implant bonuses apply.
                   </div>
                 ) : (
                   <table className="additions-table">
@@ -1084,7 +1014,7 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                       <tr>
                         <th className="col-add-state">State</th>
                         <th className="col-add-qty">Count</th>
-                        <th>Projected Fit / Module</th>
+                        <th>Projected Fit</th>
                         <th className="col-act"></th>
                       </tr>
                     </thead>
@@ -1092,7 +1022,22 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                       {projectedFits.map((pf, idx) => {
                         const src = fitById.get(pf.fit_id);
                         return (
-                          <tr key={`pfit-${pf.fit_id}-${idx}`} className="add-row">
+                          <tr
+                            key={`pfit-${pf.fit_id}-${idx}`}
+                            className="add-row"
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setSubMenu(null);
+                              setImplantGradeSub(null);
+                              setCtxMenu({
+                                kind: 'projected-fit',
+                                x: Math.max(8, Math.min(e.clientX, window.innerWidth - 230)),
+                                y: Math.max(8, Math.min(e.clientY, window.innerHeight - 220)),
+                                index: idx,
+                              });
+                            }}
+                          >
                             <td className="col-add-state">
                               <button
                                 type="button"
@@ -1121,7 +1066,10 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                                 </button>
                               </div>
                             </td>
-                            <td className="add-name">
+                            <td
+                              className="add-name"
+                              title="Right-click to add/manage projected fits"
+                            >
                               {src ? (
                                 <div className="saved-fit-row-info">
                                   <span className="saved-fit-title">
@@ -1163,7 +1111,22 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                       {projected.map((proj, idx) => {
                         const info = getItemInfo(proj.type_id);
                         return (
-                          <tr key={`proj-${idx}`} className="add-row">
+                          <tr
+                            key={`proj-${idx}`}
+                            className="add-row"
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setSubMenu(null);
+                              setImplantGradeSub(null);
+                              setCtxMenu({
+                                kind: 'projected-mod',
+                                x: Math.max(8, Math.min(e.clientX, window.innerWidth - 230)),
+                                y: Math.max(8, Math.min(e.clientY, window.innerHeight - 180)),
+                                index: idx,
+                              });
+                            }}
+                          >
                             <td className="col-add-state">
                               <button
                                 type="button"
@@ -1195,7 +1158,10 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                             <td className="add-name">
                               <div className="add-name-stack">
                                 <span>{info?.name ?? `Effect #${proj.type_id}`}</span>
-                                <span className="unbonused-pill" title="Standalone module without ship/skill bonuses">
+                                <span
+                                  className="unbonused-pill"
+                                  title="Standalone module without ship/skill bonuses"
+                                >
                                   unbonused
                                 </span>
                                 {renderChargeSelect(
@@ -1225,109 +1191,26 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
               </div>
             )}
 
-            {/* COMMAND TAB (Saved Command Fits primary + standalone bursts secondary) */}
+            {/* COMMAND TAB (right-click to add/manage saved Command Ship fits) */}
             {activeTab === 'command' && (
-              <div className="additions-tab-stack">
-                <div className="additions-quickbar">
-                  <div className="saved-fit-picker">
-                    <span className="saved-fit-label">Command Fit:</span>
-                    <select
-                      id="select-command-fit"
-                      className="saved-fit-select"
-                      value={effectiveCommandFitId}
-                      onChange={(e) => setSelectedCommandFitId(e.target.value)}
-                      disabled={otherFits.length === 0}
-                      aria-label="Choose saved Command Ship fit"
-                    >
-                      {otherFits.length === 0 ? (
-                        <option value="">No other saved fits</option>
-                      ) : (
-                        <>
-                          {commandCandidates.length > 0 && (
-                            <optgroup label="Fits with Command Bursts">
-                              {commandCandidates.map((f) => (
-                                <option key={f.id} value={f.id}>
-                                  [{getShipName(f.ship_type_id)}] {f.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                          {nonCommandCandidates.length > 0 && (
-                            <optgroup label="Other Saved Fits">
-                              {nonCommandCandidates.map((f) => (
-                                <option key={f.id} value={f.id}>
-                                  [{getShipName(f.ship_type_id)}] {f.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                        </>
-                      )}
-                    </select>
-                    <button
-                      id="btn-add-command-fit"
-                      type="button"
-                      className="tb-btn tb-btn-accent"
-                      disabled={!effectiveCommandFitId}
-                      onClick={() => {
-                        if (effectiveCommandFitId) onAddCommandFit(effectiveCommandFitId);
-                      }}
-                    >
-                      + Add Command Fit
-                    </button>
-                  </div>
-
-                  <details className="standalone-details">
-                    <summary className="standalone-summary muted">
-                      Or add standalone unbonused Command Burst ({COMMAND_PRESETS.length} presets / search)
-                    </summary>
-                    <div className="standalone-body">
-                      <div className="preset-row">
-                        {COMMAND_PRESETS.map((p) => (
-                          <button
-                            key={p.typeId}
-                            type="button"
-                            className="preset-chip"
-                            onClick={() => onAddCommandBurst(p.typeId, p.chargeId)}
-                          >
-                            {p.label}
-                          </button>
-                        ))}
-                      </div>
-                      <input
-                        className="additions-search"
-                        type="text"
-                        value={quickQuery}
-                        onChange={(e) => setQuickQuery(e.target.value)}
-                        placeholder="Search standalone Command Burst module (unbonused)..."
-                      />
-                      {quickResults.length > 0 && (
-                        <div className="additions-quick-results">
-                          {quickResults.map((item) => (
-                            <button
-                              key={item.type_id}
-                              type="button"
-                              className="quick-result-btn"
-                              onClick={() => {
-                                onAddCommandBurst(item.type_id);
-                                setQuickQuery('');
-                              }}
-                            >
-                              <span>{item.name}</span>
-                              <span className="muted">{item.group_name}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </details>
-                </div>
-
+              <div
+                className="additions-tab-stack"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setSubMenu(null);
+                  setImplantGradeSub(null);
+                  setCtxMenu({
+                    kind: 'command-empty',
+                    x: Math.max(8, Math.min(e.clientX, window.innerWidth - 230)),
+                    y: Math.max(8, Math.min(e.clientY, window.innerHeight - 140)),
+                  });
+                }}
+              >
                 {commandFits.length === 0 && commandBursts.length === 0 ? (
                   <div className="additions-empty muted">
-                    No fleet Command fits applied. Select a saved Command Ship fit above (like{' '}
-                    <strong>[Claymore] Shield/Skirmish Links</strong>) to apply real hull, Command
-                    skill, rig, and Mindlink bonuses!
+                    No fleet Command fits applied. <strong>Right-click here</strong> to add a
+                    saved Command Ship fit (like <strong>[Claymore] Shield/Skirmish Links</strong>)
+                    to apply real hull, Command skill, rig, and Mindlink bonuses.
                   </div>
                 ) : (
                   <table className="additions-table">
@@ -1342,7 +1225,22 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                       {commandFits.map((cf, idx) => {
                         const src = fitById.get(cf.fit_id);
                         return (
-                          <tr key={`cfit-${cf.fit_id}-${idx}`} className="add-row">
+                          <tr
+                            key={`cfit-${cf.fit_id}-${idx}`}
+                            className="add-row"
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setSubMenu(null);
+                              setImplantGradeSub(null);
+                              setCtxMenu({
+                                kind: 'command-fit',
+                                x: Math.max(8, Math.min(e.clientX, window.innerWidth - 230)),
+                                y: Math.max(8, Math.min(e.clientY, window.innerHeight - 200)),
+                                index: idx,
+                              });
+                            }}
+                          >
                             <td className="col-add-state">
                               <button
                                 type="button"
@@ -1352,7 +1250,10 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                                 {cf.active ? 'ACT' : 'OFF'}
                               </button>
                             </td>
-                            <td className="add-name">
+                            <td
+                              className="add-name"
+                              title="Right-click to add/manage Command fits"
+                            >
                               {src ? (
                                 <div className="saved-fit-row-info">
                                   <span className="saved-fit-title">
@@ -1394,7 +1295,22 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                       {commandBursts.map((cmd, idx) => {
                         const info = getItemInfo(cmd.type_id);
                         return (
-                          <tr key={`cmd-${idx}`} className="add-row">
+                          <tr
+                            key={`cmd-${idx}`}
+                            className="add-row"
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setSubMenu(null);
+                              setImplantGradeSub(null);
+                              setCtxMenu({
+                                kind: 'command-burst',
+                                x: Math.max(8, Math.min(e.clientX, window.innerWidth - 230)),
+                                y: Math.max(8, Math.min(e.clientY, window.innerHeight - 180)),
+                                index: idx,
+                              });
+                            }}
+                          >
                             <td className="col-add-state">
                               <button
                                 type="button"
@@ -1407,7 +1323,10 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                             <td className="add-name">
                               <div className="add-name-stack">
                                 <span>{info?.name ?? `Burst #${cmd.type_id}`}</span>
-                                <span className="unbonused-pill" title="Standalone burst without Command Ship hull or Mindlink bonuses">
+                                <span
+                                  className="unbonused-pill"
+                                  title="Standalone burst without Command Ship hull or Mindlink bonuses"
+                                >
                                   unbonused
                                 </span>
                                 {renderChargeSelect(
@@ -1552,6 +1471,420 @@ export const AdditionsPane: React.FC<AdditionsPaneProps> = ({
                         </span>
                       </button>
                     ))}
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        }
+
+        // Projected tab (empty area, projected fit row, or standalone module row) context menu
+        if (
+          ctxMenu.kind === 'projected-empty' ||
+          ctxMenu.kind === 'projected-fit' ||
+          ctxMenu.kind === 'projected-mod'
+        ) {
+          const pf = ctxMenu.kind === 'projected-fit' ? projectedFits[ctxMenu.index] : null;
+          const pfSrc = pf ? fitById.get(pf.fit_id) : null;
+          const pm = ctxMenu.kind === 'projected-mod' ? projected[ctxMenu.index] : null;
+          const pmInfo = pm ? getItemInfo(pm.type_id) : null;
+          if (ctxMenu.kind === 'projected-fit' && !pf) return null;
+          if (ctxMenu.kind === 'projected-mod' && !pm) return null;
+
+          const header = pf
+            ? pfSrc
+              ? `[${getShipName(pfSrc.ship_type_id)}] ${pfSrc.name}`
+              : `Projected Fit (${pf.fit_id})`
+            : pm
+              ? (pmInfo?.name ?? `Effect #${pm.type_id}`)
+              : 'Projected Fits';
+
+          const fitsSubPos =
+            subMenu?.kind === 'projected-fits'
+              ? placeSubmenu(
+                  subMenu.anchor,
+                  270,
+                  Math.min(380, (otherFits.length + projectedFitsByFolder.length) * 28 + 34),
+                )
+              : null;
+
+          return (
+            <>
+              <div
+                className="context-menu"
+                style={{ left: ctxMenu.x, top: ctxMenu.y }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="ctx-header">{header}</div>
+                <div className="ctx-section">
+                  {pf && ctxMenu.kind === 'projected-fit' && (
+                    <>
+                      <button
+                        type="button"
+                        className="ctx-item"
+                        onMouseEnter={() => setSubMenu(null)}
+                        onClick={() => {
+                          onToggleProjectedFit(ctxMenu.index);
+                          closeCtx();
+                        }}
+                      >
+                        <span>{pf.active ? 'Deactivate Fit' : 'Activate Fit'}</span>
+                      </button>
+                      {pfSrc && (
+                        <button
+                          type="button"
+                          className="ctx-item"
+                          onMouseEnter={() => setSubMenu(null)}
+                          onClick={() => {
+                            onOpenFitInTab(pfSrc.id);
+                            closeCtx();
+                          }}
+                        >
+                          <span>Open Fit in Tab</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="ctx-item"
+                        onMouseEnter={() => setSubMenu(null)}
+                        onClick={() => {
+                          onUpdateProjectedFitCount(ctxMenu.index, 1);
+                          closeCtx();
+                        }}
+                      >
+                        <span>Add Copy (+1)</span>
+                      </button>
+                      {pf.count > 1 && (
+                        <button
+                          type="button"
+                          className="ctx-item"
+                          onMouseEnter={() => setSubMenu(null)}
+                          onClick={() => {
+                            onUpdateProjectedFitCount(ctxMenu.index, -1);
+                            closeCtx();
+                          }}
+                        >
+                          <span>Remove Copy (−1)</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {pm && ctxMenu.kind === 'projected-mod' && (
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onMouseEnter={() => setSubMenu(null)}
+                      onClick={() => {
+                        onToggleProjected(ctxMenu.index);
+                        closeCtx();
+                      }}
+                    >
+                      <span>{pm.active ? 'Deactivate Effect' : 'Activate Effect'}</span>
+                    </button>
+                  )}
+
+                  {otherFits.length > 0 ? (
+                    <button
+                      type="button"
+                      className={`ctx-item ctx-has-sub ${subMenu?.kind === 'projected-fits' ? 'sub-open' : ''}`}
+                      onMouseEnter={(e) =>
+                        setSubMenu({ kind: 'projected-fits', anchor: toAnchor(e.currentTarget) })
+                      }
+                      onClick={(e) =>
+                        setSubMenu({ kind: 'projected-fits', anchor: toAnchor(e.currentTarget) })
+                      }
+                    >
+                      <span>Add Projected Fit</span>
+                      <span className="ctx-arrow">▸</span>
+                    </button>
+                  ) : (
+                    <div className="ctx-item muted" style={{ cursor: 'default' }}>
+                      No other saved fits
+                    </div>
+                  )}
+
+                  {pf && ctxMenu.kind === 'projected-fit' && (
+                    <button
+                      type="button"
+                      className="ctx-item danger"
+                      onMouseEnter={() => setSubMenu(null)}
+                      onClick={() => {
+                        onRemoveProjectedFit(ctxMenu.index);
+                        closeCtx();
+                      }}
+                    >
+                      <span>Remove Projected Fit</span>
+                    </button>
+                  )}
+
+                  {pm && ctxMenu.kind === 'projected-mod' && (
+                    <button
+                      type="button"
+                      className="ctx-item danger"
+                      onMouseEnter={() => setSubMenu(null)}
+                      onClick={() => {
+                        onRemoveProjected(ctxMenu.index);
+                        closeCtx();
+                      }}
+                    >
+                      <span>Remove Projected Effect</span>
+                    </button>
+                  )}
+
+                  {projectedFits.length + projected.length > 0 && (
+                    <button
+                      type="button"
+                      className="ctx-item danger"
+                      onMouseEnter={() => setSubMenu(null)}
+                      onClick={() => {
+                        onClearProjected();
+                        closeCtx();
+                      }}
+                    >
+                      <span>Clear All Projected</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {subMenu?.kind === 'projected-fits' && fitsSubPos && (
+                <div
+                  className="context-menu ctx-submenu"
+                  style={{ left: fitsSubPos.left, top: fitsSubPos.top, width: 270 }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="ctx-submenu-scroll">
+                    {projectedFitsByFolder.map(([folder, fitsInFolder]) => (
+                      <div key={folder}>
+                        <div className="ctx-label">{folder}</div>
+                        {fitsInFolder.map((f) => {
+                          const existing = projectedFits.find((p) => p.fit_id === f.id);
+                          return (
+                            <button
+                              key={f.id}
+                              type="button"
+                              className={`ctx-item ${existing ? 'current' : ''}`}
+                              onClick={() => {
+                                onAddProjectedFit(f.id);
+                                closeCtx();
+                              }}
+                            >
+                              <span className="ctx-variant-name">
+                                [{getShipName(f.ship_type_id)}] {f.name}
+                              </span>
+                              {existing && (
+                                <span className="mono muted" style={{ fontSize: 10 }}>
+                                  {existing.count}×
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        }
+
+        // Command tab (empty area, command fit row, or standalone burst row) context menu
+        if (
+          ctxMenu.kind === 'command-empty' ||
+          ctxMenu.kind === 'command-fit' ||
+          ctxMenu.kind === 'command-burst'
+        ) {
+          const cf = ctxMenu.kind === 'command-fit' ? commandFits[ctxMenu.index] : null;
+          const cfSrc = cf ? fitById.get(cf.fit_id) : null;
+          const cb = ctxMenu.kind === 'command-burst' ? commandBursts[ctxMenu.index] : null;
+          const cbInfo = cb ? getItemInfo(cb.type_id) : null;
+          if (ctxMenu.kind === 'command-fit' && !cf) return null;
+          if (ctxMenu.kind === 'command-burst' && !cb) return null;
+
+          const header = cf
+            ? cfSrc
+              ? `[${getShipName(cfSrc.ship_type_id)}] ${cfSrc.name}`
+              : `Command Fit (${cf.fit_id})`
+            : cb
+              ? (cbInfo?.name ?? `Burst #${cb.type_id}`)
+              : 'Command Fits';
+
+          const cmdSubPos =
+            subMenu?.kind === 'command-fits'
+              ? placeSubmenu(subMenu.anchor, 270, Math.min(380, otherFits.length * 28 + 68))
+              : null;
+
+          return (
+            <>
+              <div
+                className="context-menu"
+                style={{ left: ctxMenu.x, top: ctxMenu.y }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="ctx-header">{header}</div>
+                <div className="ctx-section">
+                  {cf && ctxMenu.kind === 'command-fit' && (
+                    <>
+                      <button
+                        type="button"
+                        className="ctx-item"
+                        onMouseEnter={() => setSubMenu(null)}
+                        onClick={() => {
+                          onToggleCommandFit(ctxMenu.index);
+                          closeCtx();
+                        }}
+                      >
+                        <span>{cf.active ? 'Deactivate Command Fit' : 'Activate Command Fit'}</span>
+                      </button>
+                      {cfSrc && (
+                        <button
+                          type="button"
+                          className="ctx-item"
+                          onMouseEnter={() => setSubMenu(null)}
+                          onClick={() => {
+                            onOpenFitInTab(cfSrc.id);
+                            closeCtx();
+                          }}
+                        >
+                          <span>Open Fit in Tab</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {cb && ctxMenu.kind === 'command-burst' && (
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onMouseEnter={() => setSubMenu(null)}
+                      onClick={() => {
+                        onToggleCommandBurst(ctxMenu.index);
+                        closeCtx();
+                      }}
+                    >
+                      <span>{cb.active ? 'Deactivate Burst' : 'Activate Burst'}</span>
+                    </button>
+                  )}
+
+                  {otherFits.length > 0 ? (
+                    <button
+                      type="button"
+                      className={`ctx-item ctx-has-sub ${subMenu?.kind === 'command-fits' ? 'sub-open' : ''}`}
+                      onMouseEnter={(e) =>
+                        setSubMenu({ kind: 'command-fits', anchor: toAnchor(e.currentTarget) })
+                      }
+                      onClick={(e) =>
+                        setSubMenu({ kind: 'command-fits', anchor: toAnchor(e.currentTarget) })
+                      }
+                    >
+                      <span>Add Command Fit</span>
+                      <span className="ctx-arrow">▸</span>
+                    </button>
+                  ) : (
+                    <div className="ctx-item muted" style={{ cursor: 'default' }}>
+                      No other saved fits
+                    </div>
+                  )}
+
+                  {cf && ctxMenu.kind === 'command-fit' && (
+                    <button
+                      type="button"
+                      className="ctx-item danger"
+                      onMouseEnter={() => setSubMenu(null)}
+                      onClick={() => {
+                        onRemoveCommandFit(ctxMenu.index);
+                        closeCtx();
+                      }}
+                    >
+                      <span>Remove Command Fit</span>
+                    </button>
+                  )}
+
+                  {cb && ctxMenu.kind === 'command-burst' && (
+                    <button
+                      type="button"
+                      className="ctx-item danger"
+                      onMouseEnter={() => setSubMenu(null)}
+                      onClick={() => {
+                        onRemoveCommandBurst(ctxMenu.index);
+                        closeCtx();
+                      }}
+                    >
+                      <span>Remove Command Burst</span>
+                    </button>
+                  )}
+
+                  {commandFits.length + commandBursts.length > 0 && (
+                    <button
+                      type="button"
+                      className="ctx-item danger"
+                      onMouseEnter={() => setSubMenu(null)}
+                      onClick={() => {
+                        onClearCommand();
+                        closeCtx();
+                      }}
+                    >
+                      <span>Clear All Command Fits</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {subMenu?.kind === 'command-fits' && cmdSubPos && (
+                <div
+                  className="context-menu ctx-submenu"
+                  style={{ left: cmdSubPos.left, top: cmdSubPos.top, width: 270 }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="ctx-submenu-scroll">
+                    {commandCandidates.length > 0 && (
+                      <>
+                        <div className="ctx-label">Fits with Command Bursts</div>
+                        {commandCandidates.map((f) => {
+                          const linked = commandFits.some((c) => c.fit_id === f.id);
+                          return (
+                            <button
+                              key={f.id}
+                              type="button"
+                              className={`ctx-item ${linked ? 'current' : ''}`}
+                              onClick={() => {
+                                onAddCommandFit(f.id);
+                                closeCtx();
+                              }}
+                            >
+                              <span className="ctx-variant-name">
+                                [{getShipName(f.ship_type_id)}] {f.name}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </>
+                    )}
+                    {nonCommandCandidates.length > 0 && (
+                      <>
+                        <div className="ctx-label">Other Saved Fits</div>
+                        {nonCommandCandidates.map((f) => {
+                          const linked = commandFits.some((c) => c.fit_id === f.id);
+                          return (
+                            <button
+                              key={f.id}
+                              type="button"
+                              className={`ctx-item ${linked ? 'current' : ''}`}
+                              onClick={() => {
+                                onAddCommandFit(f.id);
+                                closeCtx();
+                              }}
+                            >
+                              <span className="ctx-variant-name">
+                                [{getShipName(f.ship_type_id)}] {f.name}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </>
+                    )}
                   </div>
                 </div>
               )}
