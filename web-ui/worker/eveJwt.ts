@@ -1,5 +1,5 @@
 /**
- * Production cryptographic EVE Online SSO JWT verification for Cloudflare Workers / Pages Functions.
+ * Production cryptographic EVE Online SSO JWT verification for Cloudflare Workers.
  *
  * - Fetches CCP's official JWKS from `https://login.eveonline.com/oauth/jwks` (cached in isolate memory).
  * - Verifies RS256 and ES256 signatures via Web Crypto (`crypto.subtle`).

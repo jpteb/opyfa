@@ -1,5 +1,5 @@
-import type { PagesFunction } from '../../env';
-import { verifyEveBearerToken } from '../../_lib/eveJwt';
+import type { WorkerEnv } from './env';
+import { verifyEveBearerToken } from './eveJwt';
 
 const MAX_LIBRARY_BYTES = 5 * 1024 * 1024; // 5 MB safety limit per character library
 
@@ -20,17 +20,18 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-export const onRequestOptions: PagesFunction = async () => {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
-};
-
 interface LibraryRow {
   revision: number;
   updated_at: string;
   library_json: string;
 }
 
-export const onRequestGet: PagesFunction = async ({ request, env }) => {
+interface PutLibraryPayload {
+  expected_revision?: number | null;
+  library?: unknown;
+}
+
+async function handleGetLibrary(request: Request, env: WorkerEnv): Promise<Response> {
   let identity;
   try {
     identity = await verifyEveBearerToken(request, env.EVE_CLIENT_ID?.trim() || undefined);
@@ -61,14 +62,9 @@ export const onRequestGet: PagesFunction = async ({ request, env }) => {
       500,
     );
   }
-};
-
-interface PutLibraryPayload {
-  expected_revision?: number | null;
-  library?: unknown;
 }
 
-export const onRequestPut: PagesFunction = async ({ request, env }) => {
+async function handlePutLibrary(request: Request, env: WorkerEnv): Promise<Response> {
   let identity;
   try {
     identity = await verifyEveBearerToken(request, env.EVE_CLIENT_ID?.trim() || undefined);
@@ -146,4 +142,37 @@ export const onRequestPut: PagesFunction = async ({ request, env }) => {
       500,
     );
   }
+}
+
+export default {
+  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+    const url = new URL(request.url);
+    const { pathname } = url;
+
+    if (pathname === '/health') {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: CORS_HEADERS });
+      }
+      return jsonResponse({ ok: true, service: 'opyfa-sync-cf-worker' });
+    }
+
+    if (pathname === '/api/v1/library') {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: CORS_HEADERS });
+      }
+      if (request.method === 'GET') {
+        return handleGetLibrary(request, env);
+      }
+      if (request.method === 'PUT') {
+        return handlePutLibrary(request, env);
+      }
+      return jsonResponse({ error: 'Method not allowed' }, 405);
+    }
+
+    if (pathname.startsWith('/api/')) {
+      return jsonResponse({ error: 'Not found' }, 404);
+    }
+
+    return env.ASSETS.fetch(request);
+  },
 };

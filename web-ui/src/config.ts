@@ -6,7 +6,7 @@
  *   Injected via `VITE_EVE_CLIENT_ID` at build time (e.g. GitHub Actions variable).
  * - `SYNC_API_BASE_URL`: Optional override for the Cloud Sync API base URL.
  *   Defaults to same-origin (`""`), which calls `/api/v1/library` served by
- *   Cloudflare Pages Functions + Cloudflare D1.
+ *   Cloudflare Workers + Cloudflare D1.
  */
 export const EVE_CLIENT_ID: string = (import.meta.env.VITE_EVE_CLIENT_ID ?? '').trim();
 
