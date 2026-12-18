@@ -174,6 +174,18 @@ pub struct DroneStats {
     pub bay_total_m3: f64,
     pub active_drones: u32,
     pub max_active_drones: u32,
+    #[serde(default)]
+    pub fighter_bay_used_m3: f64,
+    #[serde(default)]
+    pub fighter_bay_total_m3: f64,
+    #[serde(default)]
+    pub fighter_tubes_used: u32,
+    #[serde(default)]
+    pub fighter_tubes_total: u32,
+    #[serde(default)]
+    pub cargo_used_m3: f64,
+    #[serde(default)]
+    pub cargo_total_m3: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

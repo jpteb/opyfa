@@ -30,6 +30,7 @@ import {
   type CloudSyncConfig,
 } from './storage/StorageProvider';
 import type {
+  AdditionsTab,
   DamageProfile,
   FitLibrary,
   FitState,
@@ -79,6 +80,7 @@ export function App() {
   const [library, setLibrary] = useState<FitLibrary>(() => createStarterFits());
   const [activeFitId, setActiveFitId] = useState<string | null>(null);
   const [selectedModuleIndices, setSelectedModuleIndices] = useState<number[]>([]);
+  const [additionsTab, setAdditionsTab] = useState<AdditionsTab>('drones');
 
   const [leftTab, setLeftTab] = useState<LeftTab>('market');
   const [searchQuery, setSearchQuery] = useState('');
@@ -636,10 +638,96 @@ export function App() {
     [getItemInfo],
   );
 
+  const handleAddCargoItem = useCallback(
+    (typeId: number, qty = 1) => {
+      updateActiveFit((fit) => {
+        const existing = fit.cargo.findIndex((c) => c.type_id === typeId);
+        if (existing >= 0) {
+          const next = [...fit.cargo];
+          next[existing] = { ...next[existing], quantity: next[existing].quantity + qty };
+          return { ...fit, cargo: next };
+        }
+        return { ...fit, cargo: [...fit.cargo, { type_id: typeId, quantity: qty }] };
+      });
+      const name = getItemInfo(typeId)?.name ?? `Item #${typeId}`;
+      setAdditionsTab('cargo');
+      showToast(`Added ${qty}x ${name} to cargo`);
+    },
+    [getItemInfo, updateActiveFit, showToast],
+  );
+
+  const handleAddProjected = useCallback(
+    (typeId: number, defaultChargeId?: number | null) => {
+      const compatible = getCompatibleCharges(typeId);
+      const chargeId =
+        defaultChargeId !== undefined ? defaultChargeId : (compatible[0]?.type_id ?? null);
+      updateActiveFit((fit) => ({
+        ...fit,
+        projected: [
+          ...(fit.projected ?? []),
+          { type_id: typeId, active: true, charge_type_id: chargeId, count: 1 },
+        ],
+      }));
+      const name = getItemInfo(typeId)?.name ?? `Effect #${typeId}`;
+      setAdditionsTab('projected');
+      showToast(`Projected ${name} onto ship`);
+    },
+    [getCompatibleCharges, getItemInfo, updateActiveFit, showToast],
+  );
+
+  const handleAddCommandBurst = useCallback(
+    (typeId: number, defaultChargeId?: number | null) => {
+      const compatible = getCompatibleCharges(typeId);
+      const chargeId =
+        defaultChargeId !== undefined ? defaultChargeId : (compatible[0]?.type_id ?? null);
+      updateActiveFit((fit) => ({
+        ...fit,
+        command_bursts: [
+          ...(fit.command_bursts ?? []),
+          { type_id: typeId, active: true, charge_type_id: chargeId, count: 1 },
+        ],
+      }));
+      const name = getItemInfo(typeId)?.name ?? `Burst #${typeId}`;
+      setAdditionsTab('command');
+      showToast(`Added ${name} fleet boost`);
+    },
+    [getCompatibleCharges, getItemInfo, updateActiveFit, showToast],
+  );
+
   // Fit mutations
   const handleAddItemToFit = useCallback(
     (item: ItemSummary) => {
-      if (!activeFit || !item.slot) return;
+      if (!activeFit) return;
+
+      // Non-slotted items (Charges, Deployables, Filaments, Nanite Paste, etc.) go straight to Cargo
+      if (!item.slot) {
+        handleAddCargoItem(item.type_id, 1);
+        return;
+      }
+
+      if (item.is_fighter) {
+        updateActiveFit((fit) => {
+          const cur = fit.fighters ?? [];
+          const existing = cur.findIndex((f) => f.type_id === item.type_id);
+          if (existing >= 0) {
+            const next = [...cur];
+            next[existing] = {
+              ...next[existing],
+              quantity: next[existing].quantity + 1,
+              active_count: next[existing].active_count + 1,
+            };
+            return { ...fit, fighters: next };
+          }
+          return {
+            ...fit,
+            fighters: [...cur, { type_id: item.type_id, quantity: 9, active_count: 9 }],
+          };
+        });
+        setAdditionsTab('fighters');
+        showToast(`Added ${item.name} to fighter bay`);
+        return;
+      }
+
       if (item.slot === 'Drone') {
         updateActiveFit((fit) => {
           const existing = fit.drones.findIndex((d) => d.type_id === item.type_id);
@@ -657,21 +745,56 @@ export function App() {
             drones: [...fit.drones, { type_id: item.type_id, quantity: 5, active_count: 5 }],
           };
         });
+        setAdditionsTab('drones');
         showToast(`Added ${item.name} to drone bay`);
         return;
       }
       if (item.slot === 'Implant') {
-        updateActiveFit((fit) => ({
-          ...fit,
-          implants: [...fit.implants, { type_id: item.type_id, active: true }],
-        }));
+        updateActiveFit((fit) => {
+          if (item.implant_slot != null) {
+            const sameSlot = fit.implants.findIndex(
+              (imp) => getItemInfo(imp.type_id)?.implant_slot === item.implant_slot,
+            );
+            if (sameSlot >= 0) {
+              return {
+                ...fit,
+                implants: fit.implants.map((imp, i) =>
+                  i === sameSlot ? { type_id: item.type_id, active: true } : imp,
+                ),
+              };
+            }
+          }
+          return {
+            ...fit,
+            implants: [...fit.implants, { type_id: item.type_id, active: true }],
+          };
+        });
+        setAdditionsTab('implants');
+        showToast(`Plugged in ${item.name}`);
         return;
       }
       if (item.slot === 'Booster') {
-        updateActiveFit((fit) => ({
-          ...fit,
-          boosters: [...fit.boosters, { type_id: item.type_id, active: true }],
-        }));
+        updateActiveFit((fit) => {
+          if (item.booster_slot != null) {
+            const sameSlot = fit.boosters.findIndex(
+              (b) => getItemInfo(b.type_id)?.booster_slot === item.booster_slot,
+            );
+            if (sameSlot >= 0) {
+              return {
+                ...fit,
+                boosters: fit.boosters.map((b, i) =>
+                  i === sameSlot ? { type_id: item.type_id, active: true } : b,
+                ),
+              };
+            }
+          }
+          return {
+            ...fit,
+            boosters: [...fit.boosters, { type_id: item.type_id, active: true }],
+          };
+        });
+        setAdditionsTab('boosters');
+        showToast(`Consumed ${item.name}`);
         return;
       }
 
@@ -724,7 +847,31 @@ export function App() {
         ],
       }));
     },
-    [activeFit, stats, checkFitCapacity, getItemInfo, updateActiveFit, getCompatibleCharges, showToast],
+    [
+      activeFit,
+      stats,
+      checkFitCapacity,
+      getItemInfo,
+      updateActiveFit,
+      getCompatibleCharges,
+      handleAddCargoItem,
+      showToast,
+    ],
+  );
+
+  const handleDropItemToAdditions = useCallback(
+    (item: ItemSummary, tab: AdditionsTab) => {
+      if (tab === 'cargo') {
+        handleAddCargoItem(item.type_id, 1);
+      } else if (tab === 'projected') {
+        handleAddProjected(item.type_id);
+      } else if (tab === 'command') {
+        handleAddCommandBurst(item.type_id);
+      } else {
+        handleAddItemToFit(item);
+      }
+    },
+    [handleAddCargoItem, handleAddProjected, handleAddCommandBurst, handleAddItemToFit],
   );
 
   const handleCycleModuleState = useCallback(
@@ -1319,58 +1466,166 @@ export function App() {
               setTimeout(() => searchInputRef.current?.focus(), 0);
             }}
             onOpenMutateModal={(idx) => setMutateModuleIndex(idx)}
-            onUpdateDroneActive={(idx, diff) =>
-              updateActiveFit((fit) => ({
-                ...fit,
-                drones: fit.drones.map((d, i) =>
-                  i === idx
-                    ? {
-                        ...d,
-                        active_count: Math.max(0, Math.min(d.quantity, d.active_count + diff)),
-                      }
-                    : d,
-                ),
-              }))
-            }
-            onRemoveDrone={(idx) =>
-              updateActiveFit((fit) => ({
-                ...fit,
-                drones: fit.drones.filter((_, i) => i !== idx),
-              }))
-            }
-            onToggleImplant={(idx) =>
-              updateActiveFit((fit) => ({
-                ...fit,
-                implants: fit.implants.map((imp, i) =>
-                  i === idx ? { ...imp, active: !imp.active } : imp,
-                ),
-              }))
-            }
-            onRemoveImplant={(idx) =>
-              updateActiveFit((fit) => ({
-                ...fit,
-                implants: fit.implants.filter((_, i) => i !== idx),
-              }))
-            }
-            onToggleBooster={(idx) =>
-              updateActiveFit((fit) => ({
-                ...fit,
-                boosters: fit.boosters.map((b, i) =>
-                  i === idx ? { ...b, active: !b.active } : b,
-                ),
-              }))
-            }
-            onRemoveBooster={(idx) =>
-              updateActiveFit((fit) => ({
-                ...fit,
-                boosters: fit.boosters.filter((_, i) => i !== idx),
-              }))
-            }
             onDropItem={handleAddItemToFit}
             getItemInfo={getItemInfo}
             getMetaVariants={getMetaVariants}
             getCompatibleCharges={getCompatibleCharges}
             getGroupedCharges={getGroupedCharges}
+            additions={{
+              activeTab: additionsTab,
+              onChangeTab: setAdditionsTab,
+              onUpdateDroneActive: (idx, diff) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  drones: fit.drones.map((d, i) =>
+                    i === idx
+                      ? {
+                          ...d,
+                          active_count: Math.max(0, Math.min(d.quantity, d.active_count + diff)),
+                        }
+                      : d,
+                  ),
+                })),
+              onUpdateDroneQty: (idx, diff) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  drones: fit.drones
+                    .map((d, i) => {
+                      if (i !== idx) return d;
+                      const nextQty = d.quantity + diff;
+                      if (nextQty <= 0) return null;
+                      return {
+                        ...d,
+                        quantity: nextQty,
+                        active_count: Math.min(nextQty, d.active_count),
+                      };
+                    })
+                    .filter((d): d is NonNullable<typeof d> => d !== null),
+                })),
+              onRemoveDrone: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  drones: fit.drones.filter((_, i) => i !== idx),
+                })),
+              onUpdateFighterActive: (idx, diff) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  fighters: (fit.fighters ?? []).map((f, i) =>
+                    i === idx
+                      ? {
+                          ...f,
+                          active_count: Math.max(0, Math.min(f.quantity, f.active_count + diff)),
+                        }
+                      : f,
+                  ),
+                })),
+              onUpdateFighterQty: (idx, diff) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  fighters: (fit.fighters ?? [])
+                    .map((f, i) => {
+                      if (i !== idx) return f;
+                      const nextQty = f.quantity + diff;
+                      if (nextQty <= 0) return null;
+                      return {
+                        ...f,
+                        quantity: nextQty,
+                        active_count: Math.min(nextQty, f.active_count),
+                      };
+                    })
+                    .filter((f): f is NonNullable<typeof f> => f !== null),
+                })),
+              onRemoveFighter: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  fighters: (fit.fighters ?? []).filter((_, i) => i !== idx),
+                })),
+              onAddCargoItem: handleAddCargoItem,
+              onUpdateCargoQty: (idx, qty) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  cargo: fit.cargo.map((c, i) => (i === idx ? { ...c, quantity: qty } : c)),
+                })),
+              onRemoveCargo: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  cargo: fit.cargo.filter((_, i) => i !== idx),
+                })),
+              onToggleImplant: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  implants: fit.implants.map((imp, i) =>
+                    i === idx ? { ...imp, active: !imp.active } : imp,
+                  ),
+                })),
+              onRemoveImplant: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  implants: fit.implants.filter((_, i) => i !== idx),
+                })),
+              onToggleBooster: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  boosters: fit.boosters.map((b, i) =>
+                    i === idx ? { ...b, active: !b.active } : b,
+                  ),
+                })),
+              onRemoveBooster: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  boosters: fit.boosters.filter((_, i) => i !== idx),
+                })),
+              onAddProjected: handleAddProjected,
+              onToggleProjected: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  projected: (fit.projected ?? []).map((p, i) =>
+                    i === idx ? { ...p, active: !p.active } : p,
+                  ),
+                })),
+              onUpdateProjectedCount: (idx, diff) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  projected: (fit.projected ?? []).map((p, i) =>
+                    i === idx ? { ...p, count: Math.max(1, Math.min(20, p.count + diff)) } : p,
+                  ),
+                })),
+              onChangeProjectedCharge: (idx, chargeId) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  projected: (fit.projected ?? []).map((p, i) =>
+                    i === idx ? { ...p, charge_type_id: chargeId } : p,
+                  ),
+                })),
+              onRemoveProjected: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  projected: (fit.projected ?? []).filter((_, i) => i !== idx),
+                })),
+              onAddCommandBurst: handleAddCommandBurst,
+              onToggleCommandBurst: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  command_bursts: (fit.command_bursts ?? []).map((c, i) =>
+                    i === idx ? { ...c, active: !c.active } : c,
+                  ),
+                })),
+              onChangeCommandCharge: (idx, chargeId) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  command_bursts: (fit.command_bursts ?? []).map((c, i) =>
+                    i === idx ? { ...c, charge_type_id: chargeId } : c,
+                  ),
+                })),
+              onRemoveCommandBurst: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  command_bursts: (fit.command_bursts ?? []).filter((_, i) => i !== idx),
+                })),
+              onChangeNotes: (text) => updateActiveFit((fit) => ({ ...fit, notes: text })),
+              onDropItemToAdditions: handleDropItemToAdditions,
+              searchItems: (q) => (engine ? (engine.search_items(q, undefined, 12) as ItemSummary[]) : []),
+            }}
           />
         </div>
 

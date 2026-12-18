@@ -11,8 +11,8 @@ pub mod stats;
 
 pub use engine::DogmaEngine;
 pub use fit::{
-    CargoItem, DamageProfile, FitState, FittedAugmentation, FittedDrone, FittedModule, ModuleState,
-    SkillProfile, SlotType,
+    CargoItem, DamageProfile, FitState, FittedAugmentation, FittedDrone, FittedFighter,
+    FittedModule, ModuleState, ProjectedEffect, SkillProfile, SlotType,
 };
 pub use sde::{
     CategoryRecord, DogmaAttributeRecord, DogmaEffectRecord, GroupRecord, MarketGroupRecord,

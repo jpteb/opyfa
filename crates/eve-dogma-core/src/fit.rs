@@ -72,6 +72,15 @@ pub struct FittedDrone {
     pub active_count: u32,
 }
 
+/// A squadron of fighters in the fighter bay.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FittedFighter {
+    pub type_id: u32,
+    pub quantity: u32,
+    /// Number of active fighters in the squadron (0 = recalled).
+    pub active_count: u32,
+}
+
 /// A fitted implant or booster.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FittedAugmentation {
@@ -87,8 +96,24 @@ pub struct CargoItem {
     pub quantity: u32,
 }
 
+/// An external projected module/effect or fleet command burst applied onto the ship.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectedEffect {
+    pub type_id: u32,
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charge_type_id: Option<u32>,
+    #[serde(default = "default_one")]
+    pub count: u32,
+}
+
 fn default_true() -> bool {
     true
+}
+
+fn default_one() -> u32 {
+    1
 }
 
 /// Character skill levels used during simulation.
@@ -200,12 +225,20 @@ pub struct FitState {
     pub modules: Vec<FittedModule>,
     #[serde(default)]
     pub drones: Vec<FittedDrone>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fighters: Vec<FittedFighter>,
     #[serde(default)]
     pub implants: Vec<FittedAugmentation>,
     #[serde(default)]
     pub boosters: Vec<FittedAugmentation>,
     #[serde(default)]
     pub cargo: Vec<CargoItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projected: Vec<ProjectedEffect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_bursts: Vec<ProjectedEffect>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
     #[serde(default)]
     pub skills: SkillProfile,
     #[serde(default)]
@@ -222,9 +255,13 @@ impl FitState {
             tags: Vec::new(),
             modules: Vec::new(),
             drones: Vec::new(),
+            fighters: Vec::new(),
             implants: Vec::new(),
             boosters: Vec::new(),
             cargo: Vec::new(),
+            projected: Vec::new(),
+            command_bursts: Vec::new(),
+            notes: String::new(),
             skills: SkillProfile::all_v(),
             damage_profile: DamageProfile::uniform(),
         }

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { AdditionsPane, type AdditionsPaneProps } from './AdditionsPane';
 import type {
   ChargeGroup,
   FitState,
@@ -9,6 +10,18 @@ import type {
   ShipStats,
   SlotType,
 } from '../types';
+
+export type CenterAdditionsHandlers = Omit<
+  AdditionsPaneProps,
+  | 'fit'
+  | 'stats'
+  | 'collapsed'
+  | 'height'
+  | 'onToggleCollapsed'
+  | 'onResizeStart'
+  | 'getItemInfo'
+  | 'getGroupedCharges'
+>;
 
 interface CenterPaneProps {
   fit: FitState | null;
@@ -25,17 +38,12 @@ interface CenterPaneProps {
   onRemoveModules: (indices: number[]) => void;
   onBrowseSlotInMarket: (slot: SlotType) => void;
   onOpenMutateModal: (idx: number) => void;
-  onUpdateDroneActive: (idx: number, delta: number) => void;
-  onRemoveDrone: (idx: number) => void;
-  onToggleImplant: (idx: number) => void;
-  onRemoveImplant: (idx: number) => void;
-  onToggleBooster: (idx: number) => void;
-  onRemoveBooster: (idx: number) => void;
   onDropItem: (item: ItemSummary) => void;
   getItemInfo: (typeId: number) => ItemSummary | null;
   getMetaVariants: (typeId: number) => ItemSummary[];
   getCompatibleCharges: (typeId: number) => ItemSummary[];
   getGroupedCharges: (typeId: number) => GroupedCharges;
+  additions: CenterAdditionsHandlers;
 }
 
 const RACKS: { slot: SlotType; label: string; short: string }[] = [
@@ -111,18 +119,15 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
   onRemoveModules,
   onBrowseSlotInMarket,
   onOpenMutateModal,
-  onUpdateDroneActive,
-  onRemoveDrone,
-  onToggleImplant,
-  onRemoveImplant,
-  onToggleBooster,
-  onRemoveBooster,
   onDropItem,
   getItemInfo,
   getMetaVariants,
   getGroupedCharges,
+  additions,
 }) => {
   const [selectionAnchor, setSelectionAnchor] = useState<number | null>(null);
+  const [additionsCollapsed, setAdditionsCollapsed] = useState(false);
+  const [additionsHeight, setAdditionsHeight] = useState(200);
   const [contextMenu, setContextMenu] = useState<
     | { kind: 'module'; x: number; y: number; moduleIndex: number; targetIndices: number[] }
     | { kind: 'empty'; x: number; y: number; slot: SlotType }
@@ -137,6 +142,21 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
   const [mobileSheetIndices, setMobileSheetIndices] = useState<number[] | null>(null);
   const [mobileExpandedGroup, setMobileExpandedGroup] = useState<number | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+
+  const startResizeAdditions = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = additionsHeight;
+    const onMove = (ev: MouseEvent) => {
+      setAdditionsHeight(Math.min(440, Math.max(110, startH - (ev.clientY - startY))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   const selectedSet = useMemo(() => new Set(selectedModuleIndices), [selectedModuleIndices]);
 
@@ -1165,137 +1185,22 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
               );
             })}
 
-            {/* Drones Section */}
-            {(fit.drones.length > 0 || stats.drones.bay_total_m3 > 0) && (
-              <>
-                <tr className="rack-header-row">
-                  <td colSpan={6}>
-                    <div className="rack-header-inner">
-                      <span className="slot-dot slot-drone">DRN</span>
-                      <span className="rack-title">Drones</span>
-                      <span className="mono muted">
-                        {stats.drones.bandwidth_used}/{stats.drones.bandwidth_total} Mbit ·{' '}
-                        {stats.drones.bay_used_m3}/{stats.drones.bay_total_m3} m³
-                      </span>
-                    </div>
-                  </td>
-                </tr>
-                {fit.drones.map((d, idx) => {
-                  const info = getItemInfo(d.type_id);
-                  return (
-                    <tr key={`drone-${idx}`} className="mod-row">
-                      <td className="col-state">
-                        <div className="drone-stepper">
-                          <button
-                            type="button"
-                            className="step-btn"
-                            onClick={() => onUpdateDroneActive(idx, -1)}
-                          >
-                            −
-                          </button>
-                          <span className="mono">
-                            {d.active_count}/{d.quantity}
-                          </span>
-                          <button
-                            type="button"
-                            className="step-btn"
-                            onClick={() => onUpdateDroneActive(idx, 1)}
-                          >
-                            +
-                          </button>
-                        </div>
-                      </td>
-                      <td className="col-name" colSpan={4}>
-                        {info?.name ?? `Drone #${d.type_id}`}
-                      </td>
-                      <td className="col-act">
-                        <button
-                          type="button"
-                          className="icon-btn danger"
-                          onClick={() => onRemoveDrone(idx)}
-                          title="Remove drone stack"
-                        >
-                          ×
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </>
-            )}
-
-            {/* Implants & Boosters */}
-            {(fit.implants.length > 0 || fit.boosters.length > 0) && (
-              <>
-                <tr className="rack-header-row">
-                  <td colSpan={6}>
-                    <div className="rack-header-inner">
-                      <span className="slot-dot slot-implant">AUG</span>
-                      <span className="rack-title">Implants &amp; Boosters</span>
-                    </div>
-                  </td>
-                </tr>
-                {fit.implants.map((imp, idx) => {
-                  const info = getItemInfo(imp.type_id);
-                  return (
-                    <tr key={`imp-${idx}`} className="mod-row">
-                      <td className="col-state">
-                        <button
-                          type="button"
-                          className={`state-btn ${imp.active ? 'st-on' : 'st-off'}`}
-                          onClick={() => onToggleImplant(idx)}
-                        >
-                          {imp.active ? 'ON' : 'OFF'}
-                        </button>
-                      </td>
-                      <td className="col-name" colSpan={4}>
-                        {info?.name ?? `Implant #${imp.type_id}`}
-                      </td>
-                      <td className="col-act">
-                        <button
-                          type="button"
-                          className="icon-btn danger"
-                          onClick={() => onRemoveImplant(idx)}
-                        >
-                          ×
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {fit.boosters.map((bst, idx) => {
-                  const info = getItemInfo(bst.type_id);
-                  return (
-                    <tr key={`bst-${idx}`} className="mod-row">
-                      <td className="col-state">
-                        <button
-                          type="button"
-                          className={`state-btn ${bst.active ? 'st-act' : 'st-off'}`}
-                          onClick={() => onToggleBooster(idx)}
-                        >
-                          {bst.active ? 'ACT' : 'OFF'}
-                        </button>
-                      </td>
-                      <td className="col-name" colSpan={4}>
-                        {info?.name ?? `Booster #${bst.type_id}`}
-                      </td>
-                      <td className="col-act">
-                        <button
-                          type="button"
-                          className="icon-btn danger"
-                          onClick={() => onRemoveBooster(idx)}
-                        >
-                          ×
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </>
-            )}
           </tbody>
         </table>
       </div>
+
+      {/* Pyfa-style collapsible bottom Additions panel (Drones, Fighters, Cargo, Implants, Boosters, Projected, Command, Notes) */}
+      <AdditionsPane
+        fit={fit}
+        stats={stats}
+        collapsed={additionsCollapsed}
+        height={additionsHeight}
+        onToggleCollapsed={() => setAdditionsCollapsed((c) => !c)}
+        onResizeStart={startResizeAdditions}
+        getItemInfo={getItemInfo}
+        getGroupedCharges={getGroupedCharges}
+        {...additions}
+      />
 
       <div className="center-footer-hints muted">
         <span>

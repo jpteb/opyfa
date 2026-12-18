@@ -53,6 +53,11 @@ struct ItemSummaryJs {
     max_group_fitted: Option<u32>,
     fits_to_ship_type: Option<u32>,
     subsystem_slot: Option<u32>,
+    volume: f64,
+    drone_bandwidth: f64,
+    implant_slot: Option<u32>,
+    booster_slot: Option<u32>,
+    is_fighter: bool,
     cpu: f64,
     power: f64,
     calibration: f64,
@@ -676,6 +681,14 @@ impl WasmDogmaEngine {
             .base_attr(type_id, attrs::SUBSYSTEM_SLOT)
             .filter(|v| *v > 0.0)
             .map(|v| v.round() as u32);
+        let implant_slot = sde
+            .base_attr(type_id, attrs::IMPLANTNESS)
+            .filter(|v| *v > 0.0)
+            .map(|v| v.round() as u32);
+        let booster_slot = sde
+            .base_attr(type_id, attrs::BOOSTERNESS)
+            .filter(|v| *v > 0.0)
+            .map(|v| v.round() as u32);
         ItemSummaryJs {
             type_id,
             name: sde.type_name(type_id),
@@ -696,6 +709,11 @@ impl WasmDogmaEngine {
             max_group_fitted,
             fits_to_ship_type,
             subsystem_slot,
+            volume: rec.volume,
+            drone_bandwidth: sde.base_attr(type_id, attrs::DRONE_BANDWIDTH_USED).unwrap_or(0.0),
+            implant_slot,
+            booster_slot,
+            is_fighter: rec.category_id == categories::FIGHTER,
             cpu: sde.base_attr(type_id, attrs::CPU).unwrap_or(0.0),
             power: sde.base_attr(type_id, attrs::POWER).unwrap_or(0.0),
             calibration: sde.base_attr(type_id, attrs::UPGRADE_COST).unwrap_or(0.0),

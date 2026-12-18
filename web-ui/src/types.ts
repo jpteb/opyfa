@@ -26,6 +26,12 @@ export interface FittedDrone {
   active_count: number;
 }
 
+export interface FittedFighter {
+  type_id: number;
+  quantity: number;
+  active_count: number;
+}
+
 export interface FittedAugmentation {
   type_id: number;
   active: boolean;
@@ -35,6 +41,23 @@ export interface CargoItem {
   type_id: number;
   quantity: number;
 }
+
+export interface ProjectedEffect {
+  type_id: number;
+  active: boolean;
+  charge_type_id?: number | null;
+  count: number;
+}
+
+export type AdditionsTab =
+  | 'drones'
+  | 'fighters'
+  | 'cargo'
+  | 'implants'
+  | 'boosters'
+  | 'projected'
+  | 'command'
+  | 'notes';
 
 export interface SkillProfile {
   name: string;
@@ -57,9 +80,13 @@ export interface FitState {
   tags: string[];
   modules: FittedModule[];
   drones: FittedDrone[];
+  fighters?: FittedFighter[];
   implants: FittedAugmentation[];
   boosters: FittedAugmentation[];
   cargo: CargoItem[];
+  projected?: ProjectedEffect[];
+  command_bursts?: ProjectedEffect[];
+  notes?: string;
   skills: SkillProfile;
   damage_profile: DamageProfile;
 }
@@ -114,6 +141,11 @@ export interface ItemSummary {
   max_group_fitted: number | null;
   fits_to_ship_type: number | null;
   subsystem_slot: number | null;
+  volume: number;
+  drone_bandwidth: number;
+  implant_slot: number | null;
+  booster_slot: number | null;
+  is_fighter: boolean;
   cpu: number;
   power: number;
   calibration: number;
@@ -270,6 +302,12 @@ export interface ShipStats {
     bay_total_m3: number;
     active_drones: number;
     max_active_drones: number;
+    fighter_bay_used_m3: number;
+    fighter_bay_total_m3: number;
+    fighter_tubes_used: number;
+    fighter_tubes_total: number;
+    cargo_used_m3: number;
+    cargo_total_m3: number;
   };
   module_stats: ModuleComputedStats[];
   warnings: FitWarning[];

@@ -162,11 +162,25 @@ pub mod attrs {
     pub const SCAN_GRAVIMETRIC_STRENGTH: u32 = 211;
     pub const SCAN_RESOLUTION: u32 = 564;
 
-    // Drones
+    // Drones & Fighters
     pub const DRONE_CAPACITY: u32 = 283;
     pub const MAX_ACTIVE_DRONES: u32 = 352;
     pub const DRONE_BANDWIDTH: u32 = 1271;
     pub const DRONE_BANDWIDTH_USED: u32 = 1272;
+    pub const FIGHTER_CAPACITY: u32 = 2055;
+    pub const FIGHTER_TUBES: u32 = 2216;
+    pub const FIGHTER_SQUADRON_MAX_SIZE: u32 = 2215;
+
+    // Projected & Command Bursts
+    pub const ENERGY_NEUT_AMOUNT: u32 = 97;
+    pub const WARFARE_BUFF_1_ID: u32 = 2468;
+    pub const WARFARE_BUFF_1_VALUE: u32 = 2469;
+    pub const WARFARE_BUFF_2_ID: u32 = 2470;
+    pub const WARFARE_BUFF_2_VALUE: u32 = 2471;
+    pub const WARFARE_BUFF_3_ID: u32 = 2472;
+    pub const WARFARE_BUFF_3_VALUE: u32 = 2473;
+    pub const WARFARE_BUFF_4_ID: u32 = 2536;
+    pub const WARFARE_BUFF_4_VALUE: u32 = 2537;
 
     // Skills & Requirements
     pub const REQUIRED_SKILL_1: u32 = 182;

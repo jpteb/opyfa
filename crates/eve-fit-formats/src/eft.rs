@@ -1,8 +1,8 @@
 //! EFT (EVE Fitting Tool / Pyfa / EVE Client) text format parser and serializer.
 
 use eve_dogma_core::{
-    constants::categories, CargoItem, FitState, FittedAugmentation, FittedDrone, FittedModule,
-    ModuleState, SdeBundle, SlotType,
+    constants::categories, CargoItem, FitState, FittedAugmentation, FittedDrone, FittedFighter,
+    FittedModule, ModuleState, SdeBundle, SlotType,
 };
 use thiserror::Error;
 
@@ -66,11 +66,17 @@ pub fn parse_eft(input: &str, sde: &SdeBundle) -> Result<(FitState, Vec<String>)
         if let Some((item_part, qty)) = split_quantity_suffix(line) {
             if let Some(&tid) = name_index.get(&item_part.to_lowercase()) {
                 let rec = &sde.numeric.types[&tid];
-                if rec.category_id == categories::DRONE || rec.category_id == categories::FIGHTER {
+                if rec.category_id == categories::DRONE {
                     fit.drones.push(FittedDrone {
                         type_id: tid,
                         quantity: qty,
                         active_count: qty.min(5),
+                    });
+                } else if rec.category_id == categories::FIGHTER {
+                    fit.fighters.push(FittedFighter {
+                        type_id: tid,
+                        quantity: qty,
+                        active_count: qty,
                     });
                 } else {
                     fit.cargo.push(CargoItem {
@@ -189,9 +195,12 @@ pub fn export_eft(fit: &FitState, sde: &SdeBundle) -> String {
     write_rack(&mut out, SlotType::Rig);
     write_rack(&mut out, SlotType::Subsystem);
 
-    if !fit.drones.is_empty() {
+    if !fit.drones.is_empty() || !fit.fighters.is_empty() {
         for d in &fit.drones {
             out.push_str(&format!("{} x{}\n", sde.type_name(d.type_id), d.quantity));
+        }
+        for f in &fit.fighters {
+            out.push_str(&format!("{} x{}\n", sde.type_name(f.type_id), f.quantity));
         }
         out.push('\n');
     }
