@@ -1,7 +1,7 @@
 //! Thin `wasm-bindgen` wrapper exposing `eve-dogma-core` and `eve-fit-formats` to the browser.
 
 use eve_dogma_core::{
-    constants::{attrs, categories},
+    constants::{attrs, categories, effects},
     DogmaEngine, FitState, SdeBundle, SlotType, StatsDelta,
 };
 use eve_fit_formats::{
@@ -9,7 +9,7 @@ use eve_fit_formats::{
     import_library_zip, parse_dna, parse_eft, FitLibrary,
 };
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use wasm_bindgen::prelude::*;
 
 #[derive(Serialize)]
@@ -47,9 +47,28 @@ struct ItemSummaryJs {
     variation_count: usize,
     is_active: bool,
     is_overheatable: bool,
+    uses_turret_hardpoint: bool,
+    uses_launcher_hardpoint: bool,
+    rig_size: Option<u32>,
+    max_group_fitted: Option<u32>,
     cpu: f64,
     power: f64,
     calibration: f64,
+}
+
+#[derive(Serialize)]
+struct ChargeGroupJs {
+    label: String,
+    sub_top_label: Option<&'static str>,
+    sub_bottom_label: Option<&'static str>,
+    variants: Vec<ItemSummaryJs>,
+}
+
+#[derive(Serialize)]
+struct GroupedChargesJs {
+    top_label: Option<&'static str>,
+    bottom_label: Option<&'static str>,
+    groups: Vec<ChargeGroupJs>,
 }
 
 #[derive(Serialize)]
@@ -348,6 +367,208 @@ impl WasmDogmaEngine {
         to_js(&charges)
     }
 
+    /// Return Pyfa-style grouped compatible charges for a module `type_id`
+    /// (top-level groups sorted Long Range -> Short Range for turret ammo, with T1+Faction
+    /// submenus sorted Less Damage -> More Damage, and standalone T2 ammo leaves).
+    pub fn get_grouped_charges(&self, module_type_id: u32) -> Result<JsValue, JsValue> {
+        let sde = self.engine.sde();
+        let charge_ids = sde.compatible_charges(module_type_id);
+        if charge_ids.is_empty() {
+            return to_js(&GroupedChargesJs {
+                top_label: None,
+                bottom_label: None,
+                groups: Vec::new(),
+            });
+        }
+
+        let total_damage = |tid: u32| -> f64 {
+            sde.base_attr(tid, attrs::EM_DAMAGE).unwrap_or(0.0)
+                + sde.base_attr(tid, attrs::THERMAL_DAMAGE).unwrap_or(0.0)
+                + sde.base_attr(tid, attrs::KINETIC_DAMAGE).unwrap_or(0.0)
+                + sde.base_attr(tid, attrs::EXPLOSIVE_DAMAGE).unwrap_or(0.0)
+        };
+        let range_mult = |tid: u32| -> f64 {
+            sde.base_attr(tid, attrs::WEAPON_RANGE_MULTIPLIER)
+                .filter(|v| *v > 0.0)
+                .unwrap_or(1.0)
+        };
+        let falloff_mult = |tid: u32| -> f64 {
+            sde.base_attr(tid, attrs::FALLOFF_MULTIPLIER)
+                .filter(|v| *v > 0.0)
+                .unwrap_or(1.0)
+        };
+        let cap_bonus = |tid: u32| -> f64 {
+            sde.base_attr(tid, attrs::CAPACITOR_BONUS).unwrap_or(0.0)
+        };
+
+        let mut min_rm = f64::INFINITY;
+        let mut max_rm = f64::NEG_INFINITY;
+        let mut min_cap = f64::INFINITY;
+        let mut max_cap = f64::NEG_INFINITY;
+        for &tid in &charge_ids {
+            let rm = range_mult(tid);
+            min_rm = min_rm.min(rm);
+            max_rm = max_rm.max(rm);
+            let cb = cap_bonus(tid);
+            if cb > 0.0 {
+                min_cap = min_cap.min(cb);
+                max_cap = max_cap.max(cb);
+            }
+        }
+        let has_varying_range = max_rm - min_rm > 1e-6;
+        let has_varying_cap = max_cap > 0.0 && (max_cap - min_cap > 1e-6);
+
+        let charge_set: HashSet<u32> = charge_ids.iter().copied().collect();
+        let mut grouped: HashMap<u32, Vec<u32>> = HashMap::new();
+
+        for &tid in &charge_ids {
+            let rec = &sde.numeric.types[&tid];
+            // Tech II ammo (Spike, Javelin, Hail, Barrage, Scorch, Fury, Precision, etc.)
+            // stands as its own top-level leaf entry, just like in Pyfa.
+            if rec.meta_group_id == Some(2) {
+                grouped.entry(tid).or_default().push(tid);
+                continue;
+            }
+            let parent = rec.variation_parent_type_id.unwrap_or(tid);
+            let group_key = if charge_set.contains(&parent)
+                && sde
+                    .numeric
+                    .types
+                    .get(&parent)
+                    .and_then(|p| p.meta_group_id)
+                    != Some(2)
+            {
+                parent
+            } else {
+                tid
+            };
+            grouped.entry(group_key).or_default().push(tid);
+        }
+
+        struct GroupSortEntry {
+            rep_id: u32,
+            is_t2: bool,
+            eff_range: f64,
+            raw_range: f64,
+            base_dmg: f64,
+            cap_val: f64,
+            group: ChargeGroupJs,
+        }
+
+        let mut entries: Vec<GroupSortEntry> = grouped
+            .into_iter()
+            .map(|(rep_id, mut tids)| {
+                let mut min_d = f64::INFINITY;
+                let mut max_d = f64::NEG_INFINITY;
+                for &tid in &tids {
+                    let d = total_damage(tid);
+                    min_d = min_d.min(d);
+                    max_d = max_d.max(d);
+                }
+                let has_varying_dmg = max_d > 0.0 && (max_d - min_d > 1e-6);
+
+                tids.sort_by(|&a, &b| {
+                    let ta = &sde.numeric.types[&a];
+                    let tb = &sde.numeric.types[&b];
+                    if has_varying_dmg {
+                        total_damage(a)
+                            .partial_cmp(&total_damage(b))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| {
+                                SdeBundle::meta_group_sort_rank(ta.meta_group_id)
+                                    .cmp(&SdeBundle::meta_group_sort_rank(tb.meta_group_id))
+                            })
+                            .then_with(|| sde.type_name(a).cmp(&sde.type_name(b)))
+                    } else {
+                        SdeBundle::meta_group_sort_rank(ta.meta_group_id)
+                            .cmp(&SdeBundle::meta_group_sort_rank(tb.meta_group_id))
+                            .then_with(|| {
+                                sde.base_attr(a, attrs::META_LEVEL)
+                                    .unwrap_or(0.0)
+                                    .partial_cmp(&sde.base_attr(b, attrs::META_LEVEL).unwrap_or(0.0))
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                            .then_with(|| sde.type_name(a).cmp(&sde.type_name(b)))
+                    }
+                });
+
+                let (sub_top_label, sub_bottom_label) = if tids.len() > 1 && has_varying_dmg {
+                    (Some("Less Damage"), Some("More Damage"))
+                } else {
+                    (None, None)
+                };
+
+                let rep_rec = &sde.numeric.types[&rep_id];
+                let rm = range_mult(rep_id);
+                let fm = falloff_mult(rep_id);
+                let variants: Vec<ItemSummaryJs> =
+                    tids.into_iter().map(|tid| self.summarize_type(tid)).collect();
+
+                GroupSortEntry {
+                    rep_id,
+                    is_t2: rep_rec.meta_group_id == Some(2),
+                    eff_range: rm * fm,
+                    raw_range: rm,
+                    base_dmg: total_damage(rep_id),
+                    cap_val: cap_bonus(rep_id),
+                    group: ChargeGroupJs {
+                        label: sde.type_name(rep_id),
+                        sub_top_label,
+                        sub_bottom_label,
+                        variants,
+                    },
+                }
+            })
+            .collect();
+
+        if has_varying_range {
+            entries.sort_by(|a, b| {
+                b.eff_range
+                    .partial_cmp(&a.eff_range)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        b.raw_range
+                            .partial_cmp(&a.raw_range)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| {
+                        a.base_dmg
+                            .partial_cmp(&b.base_dmg)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| a.group.label.cmp(&b.group.label))
+                    .then_with(|| a.rep_id.cmp(&b.rep_id))
+            });
+        } else if has_varying_cap {
+            entries.sort_by(|a, b| {
+                a.cap_val
+                    .partial_cmp(&b.cap_val)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.group.label.cmp(&b.group.label))
+            });
+        } else {
+            entries.sort_by(|a, b| {
+                a.is_t2
+                    .cmp(&b.is_t2)
+                    .then_with(|| a.group.label.cmp(&b.group.label))
+            });
+        }
+
+        let (top_label, bottom_label) = if has_varying_range {
+            (Some("Long Range"), Some("Short Range"))
+        } else if has_varying_cap {
+            (Some("Small"), Some("Large"))
+        } else {
+            (None, None)
+        };
+
+        to_js(&GroupedChargesJs {
+            top_label,
+            bottom_label,
+            groups: entries.into_iter().map(|e| e.group).collect(),
+        })
+    }
+
     /// Calculate full `ShipStats` snapshot for a `FitState` passed as JS object.
     pub fn calculate_fit(&self, fit_js: JsValue) -> Result<JsValue, JsValue> {
         let fit: FitState = from_js(fit_js)?;
@@ -437,6 +658,14 @@ impl WasmDogmaEngine {
             .unwrap_or_default();
         let parent = rec.variation_parent_type_id.unwrap_or(type_id);
         let variation_count = self.variation_counts.get(&parent).copied().unwrap_or(1);
+        let rig_size = sde
+            .base_attr(type_id, attrs::RIG_SIZE)
+            .filter(|v| *v > 0.0)
+            .map(|v| v.round() as u32);
+        let max_group_fitted = sde
+            .base_attr(type_id, attrs::MAX_GROUP_FITTED)
+            .filter(|v| *v > 0.0)
+            .map(|v| v.round() as u32);
         ItemSummaryJs {
             type_id,
             name: sde.type_name(type_id),
@@ -451,6 +680,10 @@ impl WasmDogmaEngine {
             variation_count,
             is_active: sde.is_active_module(type_id),
             is_overheatable: sde.is_overheatable(type_id),
+            uses_turret_hardpoint: sde.has_effect(type_id, effects::TURRET_FITTED),
+            uses_launcher_hardpoint: sde.has_effect(type_id, effects::LAUNCHER_FITTED),
+            rig_size,
+            max_group_fitted,
             cpu: sde.base_attr(type_id, attrs::CPU).unwrap_or(0.0),
             power: sde.base_attr(type_id, attrs::POWER).unwrap_or(0.0),
             calibration: sde.base_attr(type_id, attrs::UPGRADE_COST).unwrap_or(0.0),

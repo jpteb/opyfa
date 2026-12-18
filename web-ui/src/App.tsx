@@ -33,6 +33,7 @@ import type {
   DamageProfile,
   FitLibrary,
   FitState,
+  GroupedCharges,
   ItemSummary,
   MarketGroupNode,
   ModuleState,
@@ -51,6 +52,21 @@ function makeId(): string {
   return `fit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function rigSizeName(size: number | null | undefined): string {
+  switch (size) {
+    case 1:
+      return 'Small';
+    case 2:
+      return 'Medium';
+    case 3:
+      return 'Large';
+    case 4:
+      return 'Capital';
+    default:
+      return `Size ${size ?? '?'}`;
+  }
+}
+
 export function App() {
   const [manifest, setManifest] = useState<SdeManifest | null>(null);
   const [activeBuild, setActiveBuild] = useState<number | null>(null);
@@ -62,7 +78,7 @@ export function App() {
 
   const [library, setLibrary] = useState<FitLibrary>(() => createStarterFits());
   const [activeFitId, setActiveFitId] = useState<string | null>(null);
-  const [selectedModuleIndex, setSelectedModuleIndex] = useState<number | null>(null);
+  const [selectedModuleIndices, setSelectedModuleIndices] = useState<number[]>([]);
 
   const [leftTab, setLeftTab] = useState<LeftTab>('market');
   const [searchQuery, setSearchQuery] = useState('');
@@ -389,6 +405,14 @@ export function App() {
     [engine],
   );
 
+  const getGroupedCharges = useCallback(
+    (typeId: number): GroupedCharges => {
+      if (!engine) return { top_label: null, bottom_label: null, groups: [] };
+      return engine.get_grouped_charges(typeId) as GroupedCharges;
+    },
+    [engine],
+  );
+
   // Local ESI actions (Phase 3)
   const handleEsiSyncSkills = useCallback(async () => {
     if (!esiSession) return;
@@ -490,6 +514,108 @@ export function App() {
     showToast('Disabled Cloud Sync — returned to Local-Only IndexedDB mode');
   }, [showToast]);
 
+  // Compute remaining capacity for fitting a given module item (slots, hardpoints, rig size, maxGroupFitted)
+  const checkFitCapacity = useCallback(
+    (fit: FitState, fitStats: ShipStats | null, item: ItemSummary): { remaining: number; reason?: string } => {
+      if (!fitStats || !item.slot) return { remaining: 1 };
+      const f = fitStats.fitting;
+
+      let slotsRemaining = Infinity;
+      let slotLabel = '';
+      let slotsTotal = 0;
+      let slotsUsed = 0;
+      switch (item.slot) {
+        case 'High':
+          slotsUsed = f.high_slots_used;
+          slotsTotal = f.high_slots_total;
+          slotLabel = 'High';
+          break;
+        case 'Mid':
+          slotsUsed = f.mid_slots_used;
+          slotsTotal = f.mid_slots_total;
+          slotLabel = 'Medium';
+          break;
+        case 'Low':
+          slotsUsed = f.low_slots_used;
+          slotsTotal = f.low_slots_total;
+          slotLabel = 'Low';
+          break;
+        case 'Rig':
+          slotsUsed = f.rig_slots_used;
+          slotsTotal = f.rig_slots_total;
+          slotLabel = 'Rig';
+          break;
+        case 'Subsystem':
+          slotsUsed = f.subsystem_slots_used;
+          slotsTotal = f.subsystem_slots_total;
+          slotLabel = 'Subsystem';
+          break;
+        default:
+          return { remaining: 1 };
+      }
+
+      slotsRemaining = Math.max(0, slotsTotal - slotsUsed);
+      if (slotsRemaining <= 0) {
+        return {
+          remaining: 0,
+          reason: `No free ${slotLabel} slots (${slotsUsed} / ${slotsTotal})`,
+        };
+      }
+
+      if (item.uses_turret_hardpoint) {
+        const turretLeft = Math.max(0, f.turret_hardpoints_total - f.turret_hardpoints_used);
+        if (turretLeft <= 0) {
+          return {
+            remaining: 0,
+            reason: `No free Turret hardpoints (${f.turret_hardpoints_used} / ${f.turret_hardpoints_total})`,
+          };
+        }
+        slotsRemaining = Math.min(slotsRemaining, turretLeft);
+      }
+
+      if (item.uses_launcher_hardpoint) {
+        const launcherLeft = Math.max(0, f.launcher_hardpoints_total - f.launcher_hardpoints_used);
+        if (launcherLeft <= 0) {
+          return {
+            remaining: 0,
+            reason: `No free Launcher hardpoints (${f.launcher_hardpoints_used} / ${f.launcher_hardpoints_total})`,
+          };
+        }
+        slotsRemaining = Math.min(slotsRemaining, launcherLeft);
+      }
+
+      if (item.slot === 'Rig' && item.rig_size) {
+        const shipInfo = getItemInfo(fit.ship_type_id);
+        if (shipInfo?.rig_size && shipInfo.rig_size !== item.rig_size) {
+          return {
+            remaining: 0,
+            reason: `Rig size mismatch (${rigSizeName(item.rig_size)} rig cannot fit on ${rigSizeName(shipInfo.rig_size)} hull)`,
+          };
+        }
+      }
+
+      if (item.max_group_fitted && item.max_group_fitted > 0) {
+        let sameGroupCount = 0;
+        for (const m of fit.modules) {
+          if (getItemInfo(m.type_id)?.group_id === item.group_id) {
+            sameGroupCount += 1;
+          }
+        }
+        const groupLeft = Math.max(0, item.max_group_fitted - sameGroupCount);
+        if (groupLeft <= 0) {
+          return {
+            remaining: 0,
+            reason: `Max ${item.max_group_fitted} ${item.group_name || 'module of this group'} allowed per ship`,
+          };
+        }
+        slotsRemaining = Math.min(slotsRemaining, groupLeft);
+      }
+
+      return { remaining: slotsRemaining };
+    },
+    [getItemInfo],
+  );
+
   // Fit mutations
   const handleAddItemToFit = useCallback(
     (item: ItemSummary) => {
@@ -528,6 +654,13 @@ export function App() {
         }));
         return;
       }
+
+      const cap = checkFitCapacity(activeFit, stats, item);
+      if (cap.remaining <= 0) {
+        showToast(cap.reason ?? 'Cannot fit module: slot limit reached');
+        return;
+      }
+
       const compatible = getCompatibleCharges(item.type_id);
       updateActiveFit((fit) => ({
         ...fit,
@@ -539,12 +672,12 @@ export function App() {
             state: item.is_active ? 'Active' : 'Online',
             charge_type_id: compatible[0]?.type_id ?? null,
             mutaplasmid_overrides: {},
-            spool_factor: item.type_id === 47281 ? 1.0 : null,
+            spool_factor: item.group_id === 1986 ? 1.0 : null,
           },
         ],
       }));
     },
-    [activeFit, updateActiveFit, getCompatibleCharges, showToast],
+    [activeFit, stats, checkFitCapacity, updateActiveFit, getCompatibleCharges, showToast],
   );
 
   const handleCycleModuleState = useCallback(
@@ -573,25 +706,143 @@ export function App() {
     [activeFit, getItemInfo, updateActiveFit],
   );
 
-  const handleSetModuleState = useCallback(
-    (idx: number, state: ModuleState) => {
+  const handleSetModulesState = useCallback(
+    (indices: number[], state: ModuleState) => {
+      const idxSet = new Set(indices);
       updateActiveFit((fit) => ({
         ...fit,
-        modules: fit.modules.map((m, i) => (i === idx ? { ...m, state } : m)),
+        modules: fit.modules.map((m, i) => {
+          if (!idxSet.has(i)) return m;
+          const info = getItemInfo(m.type_id);
+          if (state === 'Active' && !info?.is_active) return m;
+          if (state === 'Overheated' && !info?.is_overheatable) return m;
+          return { ...m, state };
+        }),
       }));
     },
-    [updateActiveFit],
+    [getItemInfo, updateActiveFit],
   );
 
-  const handleRemoveModule = useCallback(
-    (idx: number) => {
+  const handleChangeModulesCharge = useCallback(
+    (indices: number[], chargeId: number | null) => {
+      if (!activeFit) return;
+      const idxSet = new Set(indices);
+      const compatCache = new Map<number, Set<number>>();
+      const isChargeCompatible = (modTypeId: number, cid: number): boolean => {
+        let set = compatCache.get(modTypeId);
+        if (!set) {
+          set = new Set(getCompatibleCharges(modTypeId).map((c) => c.type_id));
+          compatCache.set(modTypeId, set);
+        }
+        return set.has(cid);
+      };
+
+      const targetIndices = new Set<number>();
+      activeFit.modules.forEach((m, i) => {
+        if (!idxSet.has(i)) return;
+        if (chargeId === null) {
+          if (m.charge_type_id != null) targetIndices.add(i);
+        } else if (isChargeCompatible(m.type_id, chargeId)) {
+          targetIndices.add(i);
+        }
+      });
+
       updateActiveFit((fit) => ({
         ...fit,
-        modules: fit.modules.filter((_, i) => i !== idx),
+        modules: fit.modules.map((m, i) =>
+          targetIndices.has(i) ? { ...m, charge_type_id: chargeId } : m,
+        ),
       }));
-      setSelectedModuleIndex((cur) =>
-        cur === idx ? null : cur !== null && cur > idx ? cur - 1 : cur,
-      );
+
+      if (indices.length > 1) {
+        if (chargeId === null) {
+          showToast(`Unloaded charges from ${targetIndices.size} modules`);
+        } else {
+          const chargeName = getItemInfo(chargeId)?.name ?? `Charge #${chargeId}`;
+          showToast(`Loaded ${chargeName} into ${targetIndices.size} modules`);
+        }
+      }
+    },
+    [activeFit, getCompatibleCharges, getItemInfo, updateActiveFit, showToast],
+  );
+
+  const handleSwapModulesVariant = useCallback(
+    (indices: number[], newTypeId: number) => {
+      const idxSet = new Set(indices);
+      const newCompat = new Set(getCompatibleCharges(newTypeId).map((c) => c.type_id));
+      updateActiveFit((fit) => ({
+        ...fit,
+        modules: fit.modules.map((m, i) => {
+          if (!idxSet.has(i)) return m;
+          const keepCharge =
+            m.charge_type_id != null && newCompat.has(m.charge_type_id) ? m.charge_type_id : null;
+          return { ...m, type_id: newTypeId, charge_type_id: keepCharge };
+        }),
+      }));
+    },
+    [getCompatibleCharges, updateActiveFit],
+  );
+
+  const handleDuplicateModule = useCallback(
+    (idx: number) => {
+      if (!activeFit) return;
+      const src = activeFit.modules[idx];
+      if (!src) return;
+      const info = getItemInfo(src.type_id);
+      if (info) {
+        const cap = checkFitCapacity(activeFit, stats, info);
+        if (cap.remaining <= 0) {
+          showToast(cap.reason ?? 'Cannot duplicate module: slot limit reached');
+          return;
+        }
+      }
+      updateActiveFit((fit) => {
+        const cur = fit.modules[idx];
+        if (!cur) return fit;
+        const copy = structuredClone(cur);
+        const next = [...fit.modules];
+        next.splice(idx + 1, 0, copy);
+        return { ...fit, modules: next };
+      });
+    },
+    [activeFit, stats, getItemInfo, checkFitCapacity, updateActiveFit, showToast],
+  );
+
+  const handleFillWithModule = useCallback(
+    (idx: number) => {
+      if (!activeFit) return;
+      const src = activeFit.modules[idx];
+      if (!src) return;
+      const info = getItemInfo(src.type_id);
+      if (!info) return;
+      const cap = checkFitCapacity(activeFit, stats, info);
+      if (cap.remaining <= 0 || !Number.isFinite(cap.remaining)) {
+        showToast(cap.reason ?? 'No remaining slots to fill');
+        return;
+      }
+      const count = cap.remaining;
+      updateActiveFit((fit) => {
+        const cur = fit.modules[idx];
+        if (!cur) return fit;
+        const copies = Array.from({ length: count }, () => structuredClone(cur));
+        const next = [...fit.modules];
+        next.splice(idx + 1, 0, ...copies);
+        return { ...fit, modules: next };
+      });
+      showToast(`Filled ${count} remaining ${count === 1 ? 'slot' : 'slots'} with ${info.name}`);
+    },
+    [activeFit, stats, getItemInfo, checkFitCapacity, updateActiveFit, showToast],
+  );
+
+  const handleRemoveModules = useCallback(
+    (indices: number[]) => {
+      if (indices.length === 0) return;
+      const idxSet = new Set(indices);
+      updateActiveFit((fit) => ({
+        ...fit,
+        modules: fit.modules.filter((_, i) => !idxSet.has(i)),
+      }));
+      setSelectedModuleIndices([]);
     },
     [updateActiveFit],
   );
@@ -749,9 +1000,14 @@ export function App() {
         return;
       }
 
-      if (!isEditing && (e.key === 'Delete' || e.key === 'Backspace') && selectedModuleIndex !== null) {
+      if (!isEditing && e.key === 'Escape' && selectedModuleIndices.length > 0) {
+        setSelectedModuleIndices([]);
+        return;
+      }
+
+      if (!isEditing && (e.key === 'Delete' || e.key === 'Backspace') && selectedModuleIndices.length > 0) {
         e.preventDefault();
-        handleRemoveModule(selectedModuleIndex);
+        handleRemoveModules(selectedModuleIndices);
         return;
       }
 
@@ -780,7 +1036,7 @@ export function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('paste', onPaste);
     };
-  }, [selectedModuleIndex, activeFit, handleRemoveModule, handleCopyEft, handleImportText]);
+  }, [selectedModuleIndices, activeFit, handleRemoveModules, handleCopyEft, handleImportText]);
 
   // Resizable desktop splitters
   const startDragLeft = (e: React.MouseEvent) => {
@@ -934,7 +1190,7 @@ export function App() {
             onSlotFilterChange={setSlotFilter}
             onSelectFit={(id) => {
               setActiveFitId(id);
-              setSelectedModuleIndex(null);
+              setSelectedModuleIndices([]);
               setMobileTab('fit');
             }}
             onCreateFitForShip={(ship) => {
@@ -958,7 +1214,7 @@ export function App() {
                 fits: [newFit, ...prev.fits],
               }));
               setActiveFitId(newFit.id);
-              setSelectedModuleIndex(null);
+              setSelectedModuleIndices([]);
               setMobileTab('fit');
               showToast(`Created fit for ${ship.name}`);
             }}
@@ -991,18 +1247,11 @@ export function App() {
           <CenterPane
             fit={activeFit}
             stats={stats}
-            selectedModuleIndex={selectedModuleIndex}
-            onSelectModule={setSelectedModuleIndex}
+            selectedModuleIndices={selectedModuleIndices}
+            onSelectModules={setSelectedModuleIndices}
             onCycleModuleState={handleCycleModuleState}
-            onSetModuleState={handleSetModuleState}
-            onChangeModuleCharge={(idx, chargeId) =>
-              updateActiveFit((fit) => ({
-                ...fit,
-                modules: fit.modules.map((m, i) =>
-                  i === idx ? { ...m, charge_type_id: chargeId } : m,
-                ),
-              }))
-            }
+            onSetModulesState={handleSetModulesState}
+            onChangeModulesCharge={handleChangeModulesCharge}
             onChangeSpoolFactor={(idx, factor) =>
               updateActiveFit((fit) => ({
                 ...fit,
@@ -1011,25 +1260,10 @@ export function App() {
                 ),
               }))
             }
-            onSwapModuleVariant={(idx, newTypeId) =>
-              updateActiveFit((fit) => ({
-                ...fit,
-                modules: fit.modules.map((m, i) =>
-                  i === idx ? { ...m, type_id: newTypeId } : m,
-                ),
-              }))
-            }
-            onDuplicateModule={(idx) =>
-              updateActiveFit((fit) => {
-                const src = fit.modules[idx];
-                if (!src) return fit;
-                const copy = structuredClone(src);
-                const next = [...fit.modules];
-                next.splice(idx + 1, 0, copy);
-                return { ...fit, modules: next };
-              })
-            }
-            onRemoveModule={handleRemoveModule}
+            onSwapModulesVariant={handleSwapModulesVariant}
+            onDuplicateModule={handleDuplicateModule}
+            onFillWithModule={handleFillWithModule}
+            onRemoveModules={handleRemoveModules}
             onBrowseSlotInMarket={(slot: SlotType) => {
               setLeftTab('market');
               setSearchQuery('');
@@ -1089,6 +1323,7 @@ export function App() {
             getItemInfo={getItemInfo}
             getMetaVariants={getMetaVariants}
             getCompatibleCharges={getCompatibleCharges}
+            getGroupedCharges={getGroupedCharges}
           />
         </div>
 

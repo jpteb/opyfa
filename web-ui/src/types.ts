@@ -108,9 +108,26 @@ export interface ItemSummary {
   variation_count: number;
   is_active: boolean;
   is_overheatable: boolean;
+  uses_turret_hardpoint: boolean;
+  uses_launcher_hardpoint: boolean;
+  rig_size: number | null;
+  max_group_fitted: number | null;
   cpu: number;
   power: number;
   calibration: number;
+}
+
+export interface ChargeGroup {
+  label: string;
+  sub_top_label: string | null;
+  sub_bottom_label: string | null;
+  variants: ItemSummary[];
+}
+
+export interface GroupedCharges {
+  top_label: string | null;
+  bottom_label: string | null;
+  groups: ChargeGroup[];
 }
 
 export interface ResistanceProfile {

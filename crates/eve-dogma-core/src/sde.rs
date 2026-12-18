@@ -448,6 +448,8 @@ impl SdeBundle {
             attrs::CHARGE_GROUP_1,
             attrs::CHARGE_GROUP_2,
             attrs::CHARGE_GROUP_3,
+            attrs::CHARGE_GROUP_4,
+            attrs::CHARGE_GROUP_5,
         ] {
             if let Some(g) = self.base_attr(module_type_id, attr) {
                 if g > 0.0 {
@@ -459,6 +461,12 @@ impl SdeBundle {
             return Vec::new();
         }
         let req_size = self.base_attr(module_type_id, attrs::CHARGE_SIZE);
+        let mod_capacity = self
+            .numeric
+            .types
+            .get(&module_type_id)
+            .map(|t| t.capacity)
+            .unwrap_or(0.0);
         let mut charges: Vec<u32> = self
             .numeric
             .types
@@ -467,6 +475,7 @@ impl SdeBundle {
                 t.published
                     && t.category_id == categories::CHARGE
                     && allowed_groups.contains(&t.group_id)
+                    && (mod_capacity <= 0.0 || t.volume <= 0.0 || t.volume <= mod_capacity + 1e-6)
                     && match req_size {
                         Some(sz) if sz > 0.0 => self
                             .base_attr(t.type_id, attrs::CHARGE_SIZE)

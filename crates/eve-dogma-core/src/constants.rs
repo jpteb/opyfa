@@ -75,6 +75,7 @@ pub mod attrs {
     pub const RIG_SLOTS: u32 = 1137;
     pub const UPGRADE_COST: u32 = 1153;
     pub const RIG_SIZE: u32 = 1547;
+    pub const MAX_GROUP_FITTED: u32 = 1544;
     pub const MAX_SUBSYSTEMS: u32 = 1367;
     pub const SUBSYSTEM_SLOT: u32 = 1366;
     pub const META_LEVEL: u32 = 633;
@@ -129,12 +130,16 @@ pub mod attrs {
     pub const EXPLOSIVE_DAMAGE: u32 = 116;
     pub const KINETIC_DAMAGE: u32 = 117;
     pub const THERMAL_DAMAGE: u32 = 118;
+    pub const WEAPON_RANGE_MULTIPLIER: u32 = 120;
     pub const FALLOFF: u32 = 158;
     pub const TRACKING_SPEED: u32 = 160;
+    pub const FALLOFF_MULTIPLIER: u32 = 517;
     pub const CHARGE_SIZE: u32 = 128;
     pub const CHARGE_GROUP_1: u32 = 604;
     pub const CHARGE_GROUP_2: u32 = 605;
     pub const CHARGE_GROUP_3: u32 = 606;
+    pub const CHARGE_GROUP_4: u32 = 609;
+    pub const CHARGE_GROUP_5: u32 = 610;
     pub const RELOAD_TIME: u32 = 1795;
 
     // Triglavian spool-up

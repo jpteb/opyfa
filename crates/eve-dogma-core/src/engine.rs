@@ -1250,6 +1250,27 @@ impl DogmaEngine {
                 output: fitting.calibration_output,
             });
         }
+        for (label, used, total) in [
+            ("High Slots", fitting.high_slots_used, fitting.high_slots_total),
+            ("Medium Slots", fitting.mid_slots_used, fitting.mid_slots_total),
+            ("Low Slots", fitting.low_slots_used, fitting.low_slots_total),
+            ("Rig Slots", fitting.rig_slots_used, fitting.rig_slots_total),
+            ("Subsystems", fitting.subsystem_slots_used, fitting.subsystem_slots_total),
+            ("Turret Hardpoints", fitting.turret_hardpoints_used, fitting.turret_hardpoints_total),
+            (
+                "Launcher Hardpoints",
+                fitting.launcher_hardpoints_used,
+                fitting.launcher_hardpoints_total,
+            ),
+        ] {
+            if used > total {
+                warnings.push(FitWarning::ResourceExceeded {
+                    resource: label.to_string(),
+                    used: used as f64,
+                    output: total as f64,
+                });
+            }
+        }
 
         ShipStats {
             sde_build: self.sde.build,
