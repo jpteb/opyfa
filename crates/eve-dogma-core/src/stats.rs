@@ -216,6 +216,9 @@ pub struct ModuleComputedStats {
     pub misc_info: String,
     #[serde(default)]
     pub misc_tooltip: String,
+    /// Estimated time to burnout in seconds when overheating (or from adjacent rack heat splash).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heat_time_s: Option<f64>,
     /// Selected final modified attributes for inspection / tooltips.
     pub attributes: BTreeMap<u32, f64>,
 }

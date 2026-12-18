@@ -204,6 +204,7 @@ export interface ModuleComputedStats {
   tracking: number;
   misc_info: string;
   misc_tooltip: string;
+  heat_time_s?: number | null;
   attributes: Record<string, number>;
 }
 

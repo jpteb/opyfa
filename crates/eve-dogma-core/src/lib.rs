@@ -6,6 +6,7 @@ pub mod cap_sim;
 pub mod constants;
 pub mod engine;
 pub mod fit;
+pub mod heat_sim;
 pub mod sde;
 pub mod stats;
 

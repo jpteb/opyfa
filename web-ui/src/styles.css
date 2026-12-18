@@ -2397,4 +2397,20 @@ body,
   padding-top: 4px;
 }
 
+/* Overheat burnout time column */
+.col-heat {
+  width: 56px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.heat-time-active {
+  color: #fb923c;
+  font-weight: 600;
+}
+
+.heat-time-splash {
+  color: rgba(251, 146, 60, 0.65);
+}
+
 

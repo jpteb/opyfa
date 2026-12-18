@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::cap_sim::{simulate_capacitor, CapConsumer};
 use crate::constants::{attrs, categories, effects, groups};
 use crate::fit::{FitState, ModuleState, SlotType};
+use crate::heat_sim::{default_heat_attenuation, simulate_rack_heat, RackHeatConfig, RackHeatModule};
 use crate::sde::{ModifierDomain, ModifierFunc, ModifierOp, SdeBundle};
 use crate::stats::{
     DefenseStats, DroneStats, FitWarning, FittingResources, LayerStats, ModuleComputedStats,
@@ -661,6 +662,15 @@ impl DogmaEngine {
                     required_skills.push(sid as u32);
                 }
             }
+        }
+        if base_attrs
+            .get(&attrs::REQUIRED_THERMO_DYNAMICS_SKILL)
+            .copied()
+            .unwrap_or(0.0)
+            > 0.0
+            && !required_skills.contains(&attrs::THERMODYNAMICS_SKILL_ID)
+        {
+            required_skills.push(attrs::THERMODYNAMICS_SKILL_ID);
         }
 
         ItemNode {
@@ -1829,8 +1839,127 @@ impl DogmaEngine {
                 tracking,
                 misc_info,
                 misc_tooltip,
+                heat_time_s: None,
                 attributes: inspected,
             });
+        }
+
+        // --- Overheat / Thermodynamics Burnout Time Simulation per Rack ---
+        let online_hi_mid_low = fit
+            .modules
+            .iter()
+            .enumerate()
+            .filter(|&(i, m)| {
+                module_available[i]
+                    && m.state.is_online_or_higher()
+                    && matches!(m.slot, SlotType::High | SlotType::Mid | SlotType::Low)
+            })
+            .count();
+        let total_heat_slots = fitting.high_slots_total
+            + fitting.mid_slots_total
+            + fitting.low_slots_total
+            + fitting.rig_slots_total;
+        let slot_ratio = if total_heat_slots > 0 {
+            (online_hi_mid_low as f64 / total_heat_slots as f64).clamp(0.05, 1.0)
+        } else {
+            1.0
+        };
+        let heat_gen_mult = {
+            let v = ship.attr(&self.sde, attrs::HEAT_GENERATION_MULTIPLIER);
+            if v > 0.0 { v } else { 1.0 }
+        };
+        let thermo_lvl = fit.skills.level_for(attrs::THERMODYNAMICS_SKILL_ID) as f64;
+
+        for (rack_slot, atten_attr, dissip_attr, rack_total) in [
+            (
+                SlotType::High,
+                attrs::HEAT_ATTENUATION_HI,
+                attrs::HEAT_DISSIPATION_RATE_HI,
+                fitting.high_slots_total,
+            ),
+            (
+                SlotType::Mid,
+                attrs::HEAT_ATTENUATION_MED,
+                attrs::HEAT_DISSIPATION_RATE_MED,
+                fitting.mid_slots_total,
+            ),
+            (
+                SlotType::Low,
+                attrs::HEAT_ATTENUATION_LOW,
+                attrs::HEAT_DISSIPATION_RATE_LOW,
+                fitting.low_slots_total,
+            ),
+        ] {
+            let rack_mods: Vec<RackHeatModule> = fit
+                .modules
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    if !module_available[i]
+                        || !m.state.is_online_or_higher()
+                        || m.slot != rack_slot
+                    {
+                        return None;
+                    }
+                    let node = nodes.get(&NodeId::Module(i))?;
+                    let ms = &module_stats[i];
+                    let base_hd = node
+                        .base_attrs
+                        .get(&attrs::HEAT_DAMAGE)
+                        .copied()
+                        .unwrap_or(0.0);
+                    let mut hd = node.attr(&self.sde, attrs::HEAT_DAMAGE);
+                    // Fallback Thermodynamics (-5%/lvl) if not already applied via Dogma skill modifier
+                    if thermo_lvl > 0.0
+                        && base_hd > 0.0
+                        && (hd - base_hd).abs() < 1e-6
+                    {
+                        hd *= (1.0 - 0.05 * thermo_lvl).max(0.0);
+                    }
+                    let hp = {
+                        let v = node.attr(&self.sde, attrs::HP);
+                        if v > 0.0 { v } else { 40.0 }
+                    };
+                    Some(RackHeatModule {
+                        module_index: i,
+                        is_overheated: m.state == ModuleState::Overheated,
+                        hp,
+                        heat_damage: hd,
+                        heat_absorbtion: node.attr(&self.sde, attrs::HEAT_ABSORBTION_RATE_MODIFIER),
+                        cycle_time_s: ms.cycle_time_s,
+                        reload_time_s: ms.reload_time_s,
+                        charge_count: ms.charge_count,
+                    })
+                })
+                .collect();
+
+            let atten = {
+                let v = ship.attr(&self.sde, atten_attr);
+                if v > 0.0 {
+                    v
+                } else {
+                    default_heat_attenuation(rack_total)
+                }
+            };
+            let dissip = {
+                let v = ship.attr(&self.sde, dissip_attr);
+                if v > 0.0 { v } else { 0.01 }
+            };
+
+            let burnouts = simulate_rack_heat(
+                &rack_mods,
+                RackHeatConfig {
+                    heat_gen_mult,
+                    heat_attenuation: atten,
+                    dissipation_rate: dissip,
+                    slot_ratio,
+                },
+            );
+            for (mod_idx, burnout_s) in burnouts {
+                if let Some(ms) = module_stats.get_mut(mod_idx) {
+                    ms.heat_time_s = Some(burnout_s);
+                }
+            }
         }
 
         // --- Projected Remote Reps, Cap Transmitters & Energy Neutralizers ---

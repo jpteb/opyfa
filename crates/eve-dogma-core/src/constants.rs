@@ -196,13 +196,27 @@ pub mod attrs {
     pub const IMPLANTNESS: u32 = 331;
     pub const BOOSTERNESS: u32 = 1087;
 
-    // Overheat bonuses
+    // Overheat bonuses & Thermodynamics heat simulation
+    pub const HEAT_CAPACITY_HI: u32 = 1178;
+    pub const HEAT_DISSIPATION_RATE_HI: u32 = 1179;
+    pub const HEAT_ABSORBTION_RATE_MODIFIER: u32 = 1180;
+    pub const HEAT_DISSIPATION_RATE_MED: u32 = 1196;
+    pub const HEAT_DISSIPATION_RATE_LOW: u32 = 1198;
+    pub const HEAT_CAPACITY_MED: u32 = 1199;
+    pub const HEAT_CAPACITY_LOW: u32 = 1200;
     pub const OVERLOAD_ROF_BONUS: u32 = 1205;
     pub const OVERLOAD_DAMAGE_BONUS: u32 = 1206;
-    pub const OVERLOAD_SHIELD_BONUS: u32 = 1230;
-    pub const OVERLOAD_ARMOR_DAMAGE_AMOUNT: u32 = 1229;
+    pub const HEAT_DAMAGE: u32 = 1211;
+    pub const REQUIRED_THERMO_DYNAMICS_SKILL: u32 = 1212;
     pub const OVERLOAD_SPEED_FACTOR_BONUS: u32 = 1222;
     pub const OVERLOAD_HARDENING_BONUS: u32 = 1223;
+    pub const HEAT_GENERATION_MULTIPLIER: u32 = 1224;
+    pub const OVERLOAD_ARMOR_DAMAGE_AMOUNT: u32 = 1229;
+    pub const OVERLOAD_SHIELD_BONUS: u32 = 1230;
+    pub const HEAT_ATTENUATION_HI: u32 = 1259;
+    pub const HEAT_ATTENUATION_MED: u32 = 1261;
+    pub const HEAT_ATTENUATION_LOW: u32 = 1262;
+    pub const THERMODYNAMICS_SKILL_ID: u32 = 28164;
 }
 
 /// Well-known EVE Dogma Effect IDs & Categories.

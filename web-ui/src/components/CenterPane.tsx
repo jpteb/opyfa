@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { formatCompactNum, formatIsk, formatRange } from '../esi/marketPrices';
+import { formatCompactNum, formatHeatTime, formatIsk, formatRange } from '../esi/marketPrices';
 import { AdditionsPane, type AdditionsPaneProps } from './AdditionsPane';
 import type {
   ChargeGroup,
@@ -1075,6 +1075,12 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
               <th className="col-num" title="Capacitor Usage / Injection (GJ/s)">Cap</th>
               <th className="col-range" title="Optimal + Falloff Range">Range</th>
               <th className="col-misc" title="Tracking / RAH Resists / Cap Cycle / Neut / Bonus">Misc</th>
+              <th
+                className="col-heat"
+                title="Overheat Time to Burnout (Shift+Click a module's state badge to toggle Heat)"
+              >
+                Heat
+              </th>
               <th className="col-num" title="Module DPS">DPS</th>
               <th className="col-num" title="Live EVE Market Price (ISK)">Price</th>
               <th className="col-ammo" title="Loaded Charge & Capacity">Ammo</th>
@@ -1103,7 +1109,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
               return (
                 <React.Fragment key={slot}>
                   <tr className="rack-header-row">
-                    <td colSpan={11}>
+                    <td colSpan={12}>
                       <div className="rack-header-inner">
                         <span className={`slot-dot slot-${slot.toLowerCase()}`}>{short}</span>
                         <span className="rack-title">{label}</span>
@@ -1152,6 +1158,9 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                     const capRate = mstat?.cap_rate_gjs ?? 0;
                     const rangeText =
                       !unavailable && mstat ? formatRange(mstat.optimal_m, mstat.falloff_m) : '';
+                    const heatSec = !unavailable ? (mstat?.heat_time_s ?? null) : null;
+                    const heatText = formatHeatTime(heatSec);
+                    const isOverheated = mod.state === 'Overheated';
                     const priceVal = getPrice(mod.type_id);
                     const priceText = formatIsk(priceVal);
 
@@ -1247,6 +1256,24 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                           title={mstat?.misc_tooltip || undefined}
                         >
                           {unavailable ? '' : (mstat?.misc_info ?? '')}
+                        </td>
+                        <td
+                          className={`col-heat mono ${
+                            heatText
+                              ? isOverheated
+                                ? 'heat-time-active'
+                                : 'heat-time-splash'
+                              : ''
+                          }`}
+                          title={
+                            heatSec != null
+                              ? isOverheated
+                                ? `Estimated overheat burnout: ${heatText} (${Math.round(heatSec)}s)`
+                                : `Estimated splash-heat burnout from adjacent overheated modules: ${heatText} (${Math.round(heatSec)}s)`
+                              : undefined
+                          }
+                        >
+                          {heatText ? (isOverheated ? heatText : `~${heatText}`) : ''}
                         </td>
                         <td className="col-num mono">
                           {unavailable ? '—' : mstat?.dps ? mstat.dps.toFixed(1) : ''}
@@ -1358,7 +1385,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                       <td className="col-state">
                         <span className="empty-dash">—</span>
                       </td>
-                      <td colSpan={10} className="muted">
+                      <td colSpan={11} className="muted">
                         Empty {slot} Slot
                       </td>
                     </tr>

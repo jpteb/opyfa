@@ -66,6 +66,16 @@ export function formatRange(optimalM: number, falloffM: number): string {
   return '';
 }
 
+export function formatHeatTime(seconds?: number | null): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds >= 3600) return '>1h';
+  const total = Math.round(seconds);
+  if (total < 60) return `${total}s`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return s === 0 ? `${m}m` : `${m}m ${s}s`;
+}
+
 export async function fetchMarketPrices(): Promise<Map<number, number>> {
   if (memoryPrices) return memoryPrices;
   if (inflight) return inflight;
