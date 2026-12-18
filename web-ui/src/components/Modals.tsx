@@ -177,17 +177,25 @@ export const ZipImportModal: React.FC<{
   );
 };
 
-const MUTATABLE_ATTRS: { id: number; label: string }[] = [
-  { id: 50, label: 'CPU Usage (tf)' },
-  { id: 30, label: 'Powergrid Usage (MW)' },
-  { id: 64, label: 'Damage Multiplier' },
-  { id: 51, label: 'Rate of Fire / Speed (ms)' },
-  { id: 6, label: 'Capacitor Need (GJ)' },
-  { id: 68, label: 'Shield Boost Amount (HP)' },
-  { id: 84, label: 'Armor Repair Amount (HP)' },
-  { id: 72, label: 'Shield Capacity Bonus (HP)' },
-  { id: 1159, label: 'Armor HP Bonus (HP)' },
+const MUTATABLE_ATTRS: { id: number; label: string; highIsGood: boolean }[] = [
+  { id: 50, label: 'CPU Usage (tf)', highIsGood: false },
+  { id: 30, label: 'Powergrid Usage (MW)', highIsGood: false },
+  { id: 64, label: 'Damage Multiplier', highIsGood: true },
+  { id: 51, label: 'Rate of Fire / Speed (ms)', highIsGood: false },
+  { id: 6, label: 'Capacitor Need (GJ)', highIsGood: false },
+  { id: 68, label: 'Shield Boost Amount (HP)', highIsGood: true },
+  { id: 84, label: 'Armor Repair Amount (HP)', highIsGood: true },
+  { id: 72, label: 'Shield Capacity Bonus (HP)', highIsGood: true },
+  { id: 1159, label: 'Armor HP Bonus (HP)', highIsGood: true },
 ];
+
+type MutaplasmidTier = 'decayed' | 'gravid' | 'unstable';
+
+const TIER_RANGE: Record<MutaplasmidTier, number> = {
+  decayed: 0.12,
+  gravid: 0.22,
+  unstable: 0.35,
+};
 
 export const MutateModuleModal: React.FC<{
   moduleName: string;
@@ -196,65 +204,140 @@ export const MutateModuleModal: React.FC<{
   onSave: (overrides: Record<string, number>) => void;
   onClose: () => void;
 }> = ({ moduleName, module, baseAttrs, onSave, onClose }) => {
-  const [draft, setDraft] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {};
-    for (const [k, v] of Object.entries(module.mutaplasmid_overrides ?? {})) {
-      init[k] = String(v);
-    }
-    return init;
-  });
+  const [tier, setTier] = useState<MutaplasmidTier>('gravid');
+  const [draft, setDraft] = useState<Record<string, number>>(() => ({
+    ...(module.mutaplasmid_overrides ?? {}),
+  }));
 
-  const handleSave = () => {
-    const cleaned: Record<string, number> = {};
-    for (const [k, raw] of Object.entries(draft)) {
-      const trimmed = raw.trim();
-      if (!trimmed) continue;
-      const num = Number(trimmed);
-      if (Number.isFinite(num)) {
-        cleaned[k] = num;
-      }
+  const relevantAttrs = MUTATABLE_ATTRS.filter(
+    (a) => baseAttrs[String(a.id)] !== undefined || draft[String(a.id)] !== undefined,
+  );
+  const shownAttrs = relevantAttrs.length > 0 ? relevantAttrs : MUTATABLE_ATTRS.slice(0, 5);
+  const spread = TIER_RANGE[tier];
+
+  const handleRandomRoll = () => {
+    const rolled: Record<string, number> = {};
+    for (const a of shownAttrs) {
+      const key = String(a.id);
+      const base = baseAttrs[key];
+      if (base === undefined || Math.abs(base) < 1e-6) continue;
+      const factor = 1 + (Math.random() * 2 - 1) * spread;
+      rolled[key] = Number((base * factor).toFixed(2));
     }
-    onSave(cleaned);
-    onClose();
+    setDraft(rolled);
   };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Abyssal Mutaplasmid Overrides">
+      <div
+        className="modal-box modal-wide"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label="Abyssal Mutaplasmid Sliders"
+      >
         <div className="modal-header">
-          <h3>Abyssal Overrides — {moduleName}</h3>
+          <h3>Abyssal Mutaplasmid — {moduleName}</h3>
           <button type="button" className="icon-btn" onClick={onClose}>
             ×
           </button>
         </div>
-        <p className="modal-desc">
-          Override base dogma attributes to simulate Abyssal mutaplasmid rolls. Leave blank to use
-          the SDE base value.
-        </p>
+
+        <div className="abyssal-tier-bar">
+          <span className="muted">Mutaplasmid Class:</span>
+          {(['decayed', 'gravid', 'unstable'] as MutaplasmidTier[]).map((t) => (
+            <button
+              key={t}
+              type="button"
+              className={`pill-btn ${tier === t ? 'active' : ''}`}
+              onClick={() => setTier(t)}
+            >
+              {t[0].toUpperCase() + t.slice(1)} (±{Math.round(TIER_RANGE[t] * 100)}%)
+            </button>
+          ))}
+          <button
+            type="button"
+            className="tb-btn"
+            style={{ marginLeft: 'auto' }}
+            onClick={handleRandomRoll}
+          >
+            Random Roll
+          </button>
+        </div>
+
         <div className="mutate-grid">
-          {MUTATABLE_ATTRS.map((a) => {
+          {shownAttrs.map((a) => {
             const key = String(a.id);
-            const curBase = baseAttrs[key];
+            const base = baseAttrs[key];
+            const current = draft[key] ?? base;
+            const hasBase = base !== undefined && Math.abs(base) > 1e-6;
+            const minVal = hasBase ? base * (1 - spread) : 0;
+            const maxVal = hasBase ? base * (1 + spread) : 100;
+            const pctDiff =
+              hasBase && current !== undefined ? ((current - base) / base) * 100 : 0;
+            const isGood = a.highIsGood ? pctDiff > 0.2 : pctDiff < -0.2;
+            const isBad = a.highIsGood ? pctDiff < -0.2 : pctDiff > 0.2;
+
             return (
-              <label key={a.id} className="mutate-row">
-                <span>
-                  {a.label}{' '}
-                  {curBase !== undefined && (
-                    <span className="muted mono">(cur: {curBase.toFixed(2)})</span>
+              <div key={a.id} className="abyssal-slider-row">
+                <div className="abyssal-slider-head">
+                  <span>{a.label}</span>
+                  <span className="mono">
+                    {hasBase && <span className="muted">base {base.toFixed(2)} → </span>}
+                    <strong>{current !== undefined ? current.toFixed(2) : '—'}</strong>
+                    {Math.abs(pctDiff) >= 0.2 && (
+                      <span className={`delta-tag ${isGood ? 'delta-pos' : isBad ? 'delta-neg' : ''}`}>
+                        {pctDiff > 0 ? '+' : ''}
+                        {pctDiff.toFixed(1)}%
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <div className="abyssal-slider-controls">
+                  {hasBase && (
+                    <input
+                      type="range"
+                      min={minVal}
+                      max={maxVal}
+                      step={Math.max(0.01, (maxVal - minVal) / 100)}
+                      value={current ?? base}
+                      className={`abyssal-range ${isGood ? 'range-good' : isBad ? 'range-bad' : ''}`}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          [key]: Number(Number(e.target.value).toFixed(2)),
+                        }))
+                      }
+                    />
                   )}
-                </span>
-                <input
-                  className="dense-input mono"
-                  type="number"
-                  step="any"
-                  value={draft[key] ?? ''}
-                  placeholder="base"
-                  onChange={(e) => setDraft((prev) => ({ ...prev, [key]: e.target.value }))}
-                />
-              </label>
+                  <input
+                    className="dense-input mono"
+                    style={{ width: 96 }}
+                    type="number"
+                    step="any"
+                    value={draft[key] ?? ''}
+                    placeholder={hasBase ? base.toFixed(2) : 'base'}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      if (!raw) {
+                        setDraft((prev) => {
+                          const next = { ...prev };
+                          delete next[key];
+                          return next;
+                        });
+                      } else {
+                        const num = Number(raw);
+                        if (Number.isFinite(num)) {
+                          setDraft((prev) => ({ ...prev, [key]: num }));
+                        }
+                      }
+                    }}
+                  />
+                </div>
+              </div>
             );
           })}
         </div>
+
         <div className="modal-actions">
           <button
             type="button"
@@ -264,10 +347,17 @@ export const MutateModuleModal: React.FC<{
               onClose();
             }}
           >
-            Reset All
+            Reset to Base
           </button>
-          <button type="button" className="tb-btn tb-btn-accent" onClick={handleSave}>
-            Apply Overrides
+          <button
+            type="button"
+            className="tb-btn tb-btn-accent"
+            onClick={() => {
+              onSave(draft);
+              onClose();
+            }}
+          >
+            Apply Mutation
           </button>
         </div>
       </div>

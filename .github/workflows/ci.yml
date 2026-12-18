@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Rust workspace tests & Pyfa oracle regression suite
+        run: cargo test --workspace
+      - name: Verify WASM release compilation
+        run: cargo build --release --target wasm32-unknown-unknown -p eve-dogma-wasm
+
+  web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-bindgen-cli
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.130
+      - name: Build WASM bindings
+        run: |
+          cargo build --release --target wasm32-unknown-unknown -p eve-dogma-wasm
+          wasm-bindgen target/wasm32-unknown-unknown/release/eve_dogma_wasm.wasm \
+            --target web \
+            --out-dir web-ui/src/wasm-pkg
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web-ui/pnpm-lock.yaml
+      - name: Install & build web-ui
+        working-directory: web-ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm build

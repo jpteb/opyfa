@@ -12,8 +12,14 @@ export async function ensureWasmInitialized(): Promise<void> {
   await wasmReady;
 }
 
+function sdeUrl(path: string): string {
+  const base = import.meta.env.BASE_URL || '/';
+  const normalized = base.endsWith('/') ? base : `${base}/`;
+  return `${normalized}sde/${path}`;
+}
+
 export async function fetchSdeManifest(): Promise<SdeManifest> {
-  const res = await fetch('/sde/sde-manifest.json');
+  const res = await fetch(sdeUrl('sde-manifest.json'));
   if (!res.ok) {
     throw new Error(`Failed to fetch sde-manifest.json (${res.status})`);
   }
@@ -36,7 +42,7 @@ export async function loadSdeEngine(
 
   if (!bytes) {
     fromCache = false;
-    const res = await fetch(`/sde/${entry.filename}`);
+    const res = await fetch(sdeUrl(entry.filename));
     if (!res.ok) {
       throw new Error(`Failed to fetch SDE bundle ${entry.filename} (${res.status})`);
     }

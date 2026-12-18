@@ -1,18 +1,37 @@
 /**
  * Pluggable StorageProvider interface (Section 4 of docs/design.md).
  *
- * - `LocalStorageProvider` (default): persists fits, folders, settings, and cached
- *   binary SDE bundles strictly inside browser `IndexedDB` (zero backend calls).
- * - `CloudStorageProvider` (opt-in scaffold): prepares revision-based sync keyed on
- *   EVE SSO `character_id` + `character_owner_hash` (`publicData` scope only), while
- *   explicitly keeping gameplay ESI tokens strictly local in IndexedDB.
+ * - `LocalStorageProvider` (default): persists fits, folders, settings, cached binary
+ *   SDE bundles, and local-only gameplay ESI tokens inside browser `IndexedDB`.
+ * - `CloudStorageProvider` (opt-in): syncs ONLY fit JSON payloads & folder structures
+ *   to a lightweight sync API keyed on verified EVE SSO `(character_id, character_owner_hash)`
+ *   using `publicData` scope only and revision-based conflict resolution.
+ *   Gameplay ESI tokens (`esi_tokens_local`) NEVER leave IndexedDB.
  */
 
-import type { FitLibrary } from '../types';
+import type { EveSsoSession } from '../esi/eveSsoPkce';
+import type { FitLibrary, SkillProfile } from '../types';
+
+export interface CloudSyncConfig {
+  enabled: boolean;
+  endpoint: string;
+  clientId: string;
+  lastRevision: number;
+  lastSyncedAt?: string;
+}
 
 export interface AppSettings {
   activeSdeBuild?: number;
   activeFitId?: string;
+  esiClientId?: string;
+  cloudSync?: CloudSyncConfig;
+  savedSkillProfiles?: SkillProfile[];
+}
+
+export interface CloudSyncEnvelope {
+  revision: number;
+  updated_at: string;
+  library: FitLibrary;
 }
 
 export interface StorageProvider {
@@ -23,12 +42,18 @@ export interface StorageProvider {
   saveSettings(settings: AppSettings): Promise<void>;
   getCachedSde(build: number): Promise<Uint8Array | null>;
   putCachedSde(build: number, bytes: Uint8Array): Promise<void>;
+  // Local-only auth token stores (NEVER synced to cloud)
+  loadLocalEsiSession(): Promise<EveSsoSession | null>;
+  saveLocalEsiSession(session: EveSsoSession | null): Promise<void>;
+  loadCloudIdentitySession(): Promise<EveSsoSession | null>;
+  saveCloudIdentitySession(session: EveSsoSession | null): Promise<void>;
 }
 
 const DB_NAME = 'opyfa_local_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_KV = 'kv';
 const STORE_SDE = 'sde_bundles';
+const STORE_ESI_LOCAL = 'esi_tokens_local';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -40,6 +65,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_SDE)) {
         db.createObjectStore(STORE_SDE);
+      }
+      if (!db.objectStoreNames.contains(STORE_ESI_LOCAL)) {
+        db.createObjectStore(STORE_ESI_LOCAL);
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -71,8 +99,20 @@ function idbPut(storeName: string, key: IDBValidKey, value: unknown): Promise<vo
   );
 }
 
+function idbDelete(storeName: string, key: IDBValidKey): Promise<void> {
+  return openDb().then(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).delete(key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      }),
+  );
+}
+
 export class LocalStorageProvider implements StorageProvider {
-  readonly mode = 'local' as const;
+  readonly mode: 'local' | 'cloud' = 'local';
 
   async loadLibrary(): Promise<FitLibrary | null> {
     try {
@@ -111,26 +151,109 @@ export class LocalStorageProvider implements StorageProvider {
   async putCachedSde(build: number, bytes: Uint8Array): Promise<void> {
     await idbPut(STORE_SDE, `sde-${build}`, bytes);
   }
-}
 
-export interface CloudIdentity {
-  characterId: number;
-  characterOwnerHash: string;
-  characterName: string;
+  async loadLocalEsiSession(): Promise<EveSsoSession | null> {
+    try {
+      return await idbGet<EveSsoSession>(STORE_ESI_LOCAL, 'gameplay_esi');
+    } catch {
+      return null;
+    }
+  }
+
+  async saveLocalEsiSession(session: EveSsoSession | null): Promise<void> {
+    if (!session) {
+      await idbDelete(STORE_ESI_LOCAL, 'gameplay_esi');
+    } else {
+      await idbPut(STORE_ESI_LOCAL, 'gameplay_esi', session);
+    }
+  }
+
+  async loadCloudIdentitySession(): Promise<EveSsoSession | null> {
+    try {
+      return await idbGet<EveSsoSession>(STORE_ESI_LOCAL, 'cloud_identity');
+    } catch {
+      return null;
+    }
+  }
+
+  async saveCloudIdentitySession(session: EveSsoSession | null): Promise<void> {
+    if (!session) {
+      await idbDelete(STORE_ESI_LOCAL, 'cloud_identity');
+    } else {
+      await idbPut(STORE_ESI_LOCAL, 'cloud_identity', session);
+    }
+  }
 }
 
 /**
- * Opt-in Cloud Sync adapter (Phase 4). Keeps SDE bundles and gameplay ESI tokens local
- * while delegating fit library persistence to a user-configured sync endpoint.
+ * Opt-in Cloud Sync adapter (Phase 4).
+ *
+ * - Always writes through to local IndexedDB first so offline usage stays instant.
+ * - Syncs ONLY `FitLibrary` JSON payloads with the sync API using revision-based
+ *   optimistic concurrency (`expected_revision` / `409 Conflict` resolution).
+ * - Authenticates via EVE SSO `publicData` Bearer token (server keys strictly on
+ *   `character_id` + `character_owner_hash`).
  */
 export class CloudStorageProvider extends LocalStorageProvider {
+  override readonly mode = 'cloud' as const;
   readonly endpoint: string;
-  readonly identity: CloudIdentity;
+  readonly identitySession: EveSsoSession;
+  private revision: number;
 
-  constructor(endpoint: string, identity: CloudIdentity) {
+  constructor(endpoint: string, identitySession: EveSsoSession, initialRevision = 0) {
     super();
-    this.endpoint = endpoint;
-    this.identity = identity;
+    this.endpoint = endpoint.replace(/\/+$/, '');
+    this.identitySession = identitySession;
+    this.revision = initialRevision;
+  }
+
+  get currentRevision(): number {
+    return this.revision;
+  }
+
+  private authHeaders(): HeadersInit {
+    return {
+      Authorization: `Bearer ${this.identitySession.accessToken}`,
+      'Content-Type': 'application/json',
+    };
+  }
+
+  async pullRemote(): Promise<CloudSyncEnvelope | null> {
+    const res = await fetch(`${this.endpoint}/api/v1/library`, {
+      headers: this.authHeaders(),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new Error(`Cloud sync pull failed (${res.status})`);
+    }
+    const env = (await res.json()) as CloudSyncEnvelope;
+    this.revision = env.revision;
+    await super.saveLibrary(env.library);
+    return env;
+  }
+
+  async pushRemote(library: FitLibrary, force = false): Promise<CloudSyncEnvelope> {
+    await super.saveLibrary(library);
+    const res = await fetch(`${this.endpoint}/api/v1/library`, {
+      method: 'PUT',
+      headers: this.authHeaders(),
+      body: JSON.stringify({
+        expected_revision: force ? null : this.revision,
+        library,
+      }),
+    });
+    if (res.status === 409) {
+      const conflict = (await res.json()) as { server_revision: number; message?: string };
+      throw new Error(
+        `Sync conflict: remote is at revision ${conflict.server_revision} (local ${this.revision}). Pull remote changes or force push.`,
+      );
+    }
+    if (!res.ok) {
+      throw new Error(`Cloud sync push failed (${res.status})`);
+    }
+    const env = (await res.json()) as CloudSyncEnvelope;
+    this.revision = env.revision;
+    return env;
   }
 }
 

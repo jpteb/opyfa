@@ -7,11 +7,28 @@ import {
   ShareFitModal,
   ZipImportModal,
 } from './components/Modals';
+import {
+  CloudSyncModal,
+  CompareFitsModal,
+  LocalEsiModal,
+} from './components/Phase34Modals';
 import { RightPane } from './components/RightPane';
 import { TopToolbar } from './components/TopToolbar';
 import { createStarterFits } from './data/starterFits';
 import { fetchSdeManifest, loadSdeEngine, type WasmDogmaEngine } from './engine/wasmClient';
-import { defaultStorageProvider } from './storage/StorageProvider';
+import {
+  completeEvePkceCallbackIfPresent,
+  fetchCharacterFittings,
+  fetchCharacterImplants,
+  fetchCharacterSkillProfile,
+  refreshEveSession,
+  type EveSsoSession,
+} from './esi/eveSsoPkce';
+import {
+  CloudStorageProvider,
+  defaultStorageProvider,
+  type CloudSyncConfig,
+} from './storage/StorageProvider';
 import type {
   DamageProfile,
   FitLibrary,
@@ -21,6 +38,7 @@ import type {
   SdeManifest,
   ShareHashResult,
   ShipStats,
+  SkillProfile,
   StatsDelta,
   ZipImportResult,
 } from './types';
@@ -49,6 +67,18 @@ export function App() {
   const [ships, setShips] = useState<ItemSummary[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Phase 3 (Local ESI) & Phase 4 (Opt-In Cloud Sync)
+  const [esiSession, setEsiSession] = useState<EveSsoSession | null>(null);
+  const [esiClientId, setEsiClientId] = useState<string>('');
+  const [savedSkillProfiles, setSavedSkillProfiles] = useState<SkillProfile[]>([]);
+  const [cloudSession, setCloudSession] = useState<EveSsoSession | null>(null);
+  const [cloudConfig, setCloudConfig] = useState<CloudSyncConfig>({
+    enabled: false,
+    endpoint: 'http://localhost:8787',
+    clientId: '',
+    lastRevision: 0,
+  });
+
   // Desktop resizable pane widths
   const [leftWidth, setLeftWidth] = useState(280);
   const [rightWidth, setRightWidth] = useState(310);
@@ -58,6 +88,9 @@ export function App() {
 
   // Modals
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showCompareFitsModal, setShowCompareFitsModal] = useState(false);
+  const [showLocalEsiModal, setShowLocalEsiModal] = useState(false);
+  const [showCloudSyncModal, setShowCloudSyncModal] = useState(false);
   const [shareModalData, setShareModalData] = useState<{
     result: ShareHashResult;
     fullUrl: string;
@@ -71,21 +104,54 @@ export function App() {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 2800);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  // Boot: load manifest, active SDE, WASM engine, IndexedDB library, and optional #fit=... URL hash
+  // Boot: handle optional PKCE callback, load manifest/SDE/WASM, IndexedDB library, and #fit=... URL hash
   useEffect(() => {
     let cancelled = false;
     async function boot() {
       try {
-        const [mf, savedLib, settings] = await Promise.all([
+        // 1. Check if returning from EVE SSO PKCE redirect
+        let callbackSession: EveSsoSession | null = null;
+        try {
+          callbackSession = await completeEvePkceCallbackIfPresent();
+          if (callbackSession) {
+            if (callbackSession.purpose === 'gameplay_esi') {
+              await defaultStorageProvider.saveLocalEsiSession(callbackSession);
+            } else {
+              await defaultStorageProvider.saveCloudIdentitySession(callbackSession);
+            }
+          }
+        } catch (oauthErr) {
+          console.warn('PKCE callback error:', oauthErr);
+        }
+
+        const [mf, savedLib, settings, storedEsi, storedCloud] = await Promise.all([
           fetchSdeManifest(),
           defaultStorageProvider.loadLibrary(),
           defaultStorageProvider.loadSettings(),
+          defaultStorageProvider.loadLocalEsiSession(),
+          defaultStorageProvider.loadCloudIdentitySession(),
         ]);
         if (cancelled) return;
+
         setManifest(mf);
+        setEsiSession(callbackSession?.purpose === 'gameplay_esi' ? callbackSession : storedEsi);
+        setCloudSession(
+          callbackSession?.purpose === 'cloud_sync' ? callbackSession : storedCloud,
+        );
+        if (settings.esiClientId) setEsiClientId(settings.esiClientId);
+        if (settings.savedSkillProfiles) setSavedSkillProfiles(settings.savedSkillProfiles);
+        if (settings.cloudSync) setCloudConfig(settings.cloudSync);
+
+        if (callbackSession) {
+          showToast(
+            callbackSession.purpose === 'gameplay_esi'
+              ? `Connected local ESI as ${callbackSession.characterName}`
+              : `Signed in for Cloud Sync as ${callbackSession.characterName} (publicData)`,
+          );
+        }
 
         const targetBuild =
           mf.builds.find((b) => b.build === settings.activeSdeBuild)?.build ?? mf.latest_build;
@@ -148,9 +214,15 @@ export function App() {
   useEffect(() => {
     if (!activeBuild) return;
     defaultStorageProvider
-      .saveSettings({ activeSdeBuild: activeBuild, activeFitId: activeFitId ?? undefined })
+      .saveSettings({
+        activeSdeBuild: activeBuild,
+        activeFitId: activeFitId ?? undefined,
+        esiClientId,
+        cloudSync: cloudConfig,
+        savedSkillProfiles,
+      })
       .catch(() => {});
-  }, [activeBuild, activeFitId]);
+  }, [activeBuild, activeFitId, esiClientId, cloudConfig, savedSkillProfiles]);
 
   // Switch active SDE build
   const handleSelectSdeBuild = useCallback(
@@ -218,6 +290,18 @@ export function App() {
     [activeFitId],
   );
 
+  const calculateAnyFit = useCallback(
+    (fit: FitState): ShipStats | null => {
+      if (!engine) return null;
+      try {
+        return engine.calculate_fit(fit) as ShipStats;
+      } catch {
+        return null;
+      }
+    },
+    [engine],
+  );
+
   // Real-time WASM calculation + optional cross-version diff
   const { stats, delta, calcTimeMs } = useMemo<{
     stats: ShipStats | null;
@@ -278,6 +362,107 @@ export function App() {
     },
     [engine],
   );
+
+  // Local ESI actions (Phase 3)
+  const handleEsiSyncSkills = useCallback(async () => {
+    if (!esiSession) return;
+    const { profile, session: updated } = await fetchCharacterSkillProfile(esiSession);
+    setEsiSession(updated);
+    await defaultStorageProvider.saveLocalEsiSession(updated);
+    setSavedSkillProfiles((prev) => [
+      ...prev.filter((p) => p.name !== profile.name),
+      profile,
+    ]);
+    updateActiveFit((fit) => ({ ...fit, skills: profile }));
+    showToast(`Applied ${profile.name} skills to active fit`);
+  }, [esiSession, updateActiveFit, showToast]);
+
+  const handleEsiSyncImplants = useCallback(async () => {
+    if (!esiSession) return;
+    const { implantTypeIds, session: updated } = await fetchCharacterImplants(esiSession);
+    setEsiSession(updated);
+    await defaultStorageProvider.saveLocalEsiSession(updated);
+    updateActiveFit((fit) => ({
+      ...fit,
+      implants: implantTypeIds.map((type_id) => ({ type_id, active: true })),
+    }));
+    showToast(`Loaded ${implantTypeIds.length} active clone implants`);
+  }, [esiSession, updateActiveFit, showToast]);
+
+  const handleEsiImportFittings = useCallback(async () => {
+    if (!esiSession) return;
+    const { fits: importedFits, session: updated } = await fetchCharacterFittings(esiSession);
+    setEsiSession(updated);
+    await defaultStorageProvider.saveLocalEsiSession(updated);
+    if (importedFits.length === 0) {
+      showToast('No saved fittings returned by ESI');
+      return;
+    }
+    setLibrary((prev) => ({
+      ...prev,
+      folders: Array.from(new Set([...prev.folders, importedFits[0].folder])).sort(),
+      fits: [...importedFits, ...prev.fits],
+    }));
+    setActiveFitId(importedFits[0].id);
+    showToast(`Imported ${importedFits.length} fittings from ESI`);
+  }, [esiSession, showToast]);
+
+  const handleEsiDisconnect = useCallback(async () => {
+    await defaultStorageProvider.saveLocalEsiSession(null);
+    setEsiSession(null);
+    showToast('Disconnected local ESI and wiped tokens from IndexedDB');
+  }, [showToast]);
+
+  // Opt-In Cloud Sync actions (Phase 4)
+  const makeCloudProvider = useCallback(async (): Promise<CloudStorageProvider> => {
+    if (!cloudSession) throw new Error('Not signed in to Cloud Sync');
+    const fresh = await refreshEveSession(cloudSession);
+    if (fresh !== cloudSession) {
+      setCloudSession(fresh);
+      await defaultStorageProvider.saveCloudIdentitySession(fresh);
+    }
+    return new CloudStorageProvider(cloudConfig.endpoint, fresh, cloudConfig.lastRevision);
+  }, [cloudSession, cloudConfig]);
+
+  const handleCloudPull = useCallback(async () => {
+    const provider = await makeCloudProvider();
+    const env = await provider.pullRemote();
+    if (!env) {
+      showToast('No remote cloud library yet — push your local library first');
+      return;
+    }
+    setLibrary(env.library);
+    if (env.library.fits.length > 0) setActiveFitId(env.library.fits[0].id);
+    setCloudConfig((prev) => ({
+      ...prev,
+      enabled: true,
+      lastRevision: env.revision,
+      lastSyncedAt: new Date().toLocaleTimeString(),
+    }));
+    showToast(`Pulled revision #${env.revision} (${env.library.fits.length} fits)`);
+  }, [makeCloudProvider, showToast]);
+
+  const handleCloudPush = useCallback(
+    async (force: boolean) => {
+      const provider = await makeCloudProvider();
+      const env = await provider.pushRemote(library, force);
+      setCloudConfig((prev) => ({
+        ...prev,
+        enabled: true,
+        lastRevision: env.revision,
+        lastSyncedAt: new Date().toLocaleTimeString(),
+      }));
+      showToast(`Pushed library to cloud (revision #${env.revision})`);
+    },
+    [makeCloudProvider, library, showToast],
+  );
+
+  const handleCloudDisconnect = useCallback(async () => {
+    await defaultStorageProvider.saveCloudIdentitySession(null);
+    setCloudSession(null);
+    setCloudConfig((prev) => ({ ...prev, enabled: false }));
+    showToast('Disabled Cloud Sync — returned to Local-Only IndexedDB mode');
+  }, [showToast]);
 
   // Fit mutations
   const handleAddItemToFit = useCallback(
@@ -378,7 +563,9 @@ export function App() {
         ...fit,
         modules: fit.modules.filter((_, i) => i !== idx),
       }));
-      setSelectedModuleIndex((cur) => (cur === idx ? null : cur !== null && cur > idx ? cur - 1 : cur));
+      setSelectedModuleIndex((cur) =>
+        cur === idx ? null : cur !== null && cur > idx ? cur - 1 : cur,
+      );
     },
     [updateActiveFit],
   );
@@ -480,8 +667,7 @@ export function App() {
       if (!zipImportData) return;
       const incoming = zipImportData.library;
       setLibrary((prev) => {
-        const ensureIds = (fits: FitState[]) =>
-          fits.map((f) => ({ ...f, id: f.id || makeId() }));
+        const ensureIds = (fits: FitState[]) => fits.map((f) => ({ ...f, id: f.id || makeId() }));
         if (mode === 'replace') {
           const replaced = { ...incoming, fits: ensureIds(incoming.fits) };
           setActiveFitId(replaced.fits[0]?.id ?? null);
@@ -619,8 +805,14 @@ export function App() {
     );
   }
 
-  const cpuPct = stats && stats.fitting.cpu_output > 0 ? (stats.fitting.cpu_used / stats.fitting.cpu_output) * 100 : 0;
-  const pgPct = stats && stats.fitting.power_output > 0 ? (stats.fitting.power_used / stats.fitting.power_output) * 100 : 0;
+  const cpuPct =
+    stats && stats.fitting.cpu_output > 0
+      ? (stats.fitting.cpu_used / stats.fitting.cpu_output) * 100
+      : 0;
+  const pgPct =
+    stats && stats.fitting.power_output > 0
+      ? (stats.fitting.power_used / stats.fitting.power_output) * 100
+      : 0;
 
   return (
     <div
@@ -643,17 +835,18 @@ export function App() {
         activeBuild={activeBuild}
         compareBuild={compareBuild}
         calcTimeMs={calcTimeMs}
+        esiSession={esiSession}
+        cloudSession={cloudSession}
+        savedSkillProfiles={savedSkillProfiles}
         onRenameFit={(name) => updateActiveFit((f) => ({ ...f, name }))}
-        onChangeSkillLevel={(level) =>
-          updateActiveFit((f) => ({
-            ...f,
-            skills: { ...f.skills, name: `All ${level === 5 ? 'V' : level === 4 ? 'IV' : level}`, default_level: level },
-          }))
-        }
+        onChangeSkillProfile={(profile) => updateActiveFit((f) => ({ ...f, skills: profile }))}
         onSelectSdeBuild={handleSelectSdeBuild}
         onSelectCompareBuild={handleSelectCompareBuild}
         onOpenImport={() => setShowImportModal(true)}
         onOpenShare={handleOpenShare}
+        onOpenCompareFits={() => setShowCompareFitsModal(true)}
+        onOpenLocalEsi={() => setShowLocalEsiModal(true)}
+        onOpenCloudSync={() => setShowCloudSyncModal(true)}
         onCopyEft={handleCopyEft}
         onExportZip={handleExportZip}
         onImportZipFile={handleImportZipFile}
@@ -899,6 +1092,41 @@ export function App() {
         />
       )}
 
+      {showCompareFitsModal && (
+        <CompareFitsModal
+          fits={library.fits}
+          initialLeftId={activeFitId}
+          calculateFit={calculateAnyFit}
+          getShipName={getShipName}
+          onClose={() => setShowCompareFitsModal(false)}
+        />
+      )}
+
+      {showLocalEsiModal && (
+        <LocalEsiModal
+          session={esiSession}
+          savedClientId={esiClientId}
+          onSaveClientId={setEsiClientId}
+          onSyncSkills={handleEsiSyncSkills}
+          onSyncImplants={handleEsiSyncImplants}
+          onImportFittings={handleEsiImportFittings}
+          onDisconnect={handleEsiDisconnect}
+          onClose={() => setShowLocalEsiModal(false)}
+        />
+      )}
+
+      {showCloudSyncModal && (
+        <CloudSyncModal
+          config={cloudConfig}
+          identitySession={cloudSession}
+          onUpdateConfig={setCloudConfig}
+          onPull={handleCloudPull}
+          onPush={handleCloudPush}
+          onDisconnect={handleCloudDisconnect}
+          onClose={() => setShowCloudSyncModal(false)}
+        />
+      )}
+
       {shareModalData && (
         <ShareFitModal
           shareResult={shareModalData.result}
@@ -925,7 +1153,12 @@ export function App() {
             `Module #${activeFit.modules[mutateModuleIndex].type_id}`
           }
           module={activeFit.modules[mutateModuleIndex]}
-          baseAttrs={stats?.module_stats[mutateModuleIndex]?.attributes ?? {}}
+          baseAttrs={
+            (engine.get_base_attributes(activeFit.modules[mutateModuleIndex].type_id) as Record<
+              string,
+              number
+            >) ?? {}
+          }
           onSave={(overrides) =>
             updateActiveFit((fit) => ({
               ...fit,

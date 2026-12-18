@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
-import type { FitState, SdeManifest, ShipStats } from '../types';
+import type { EveSsoSession } from '../esi/eveSsoPkce';
+import type { FitState, SdeManifest, ShipStats, SkillProfile } from '../types';
 
 interface TopToolbarProps {
   fit: FitState | null;
@@ -8,16 +9,29 @@ interface TopToolbarProps {
   activeBuild: number | null;
   compareBuild: number | null;
   calcTimeMs: number | null;
+  esiSession: EveSsoSession | null;
+  cloudSession: EveSsoSession | null;
+  savedSkillProfiles: SkillProfile[];
   onRenameFit: (name: string) => void;
-  onChangeSkillLevel: (level: number) => void;
+  onChangeSkillProfile: (profile: SkillProfile) => void;
   onSelectSdeBuild: (build: number) => void;
   onSelectCompareBuild: (build: number | null) => void;
   onOpenImport: () => void;
   onOpenShare: () => void;
+  onOpenCompareFits: () => void;
+  onOpenLocalEsi: () => void;
+  onOpenCloudSync: () => void;
   onCopyEft: () => void;
   onExportZip: () => void;
   onImportZipFile: (file: File) => void;
 }
+
+const BUILTIN_PROFILES: SkillProfile[] = [
+  { name: 'All V', default_level: 5 },
+  { name: 'All IV', default_level: 4 },
+  { name: 'All III', default_level: 3 },
+  { name: 'All 0', default_level: 0 },
+];
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
   fit,
@@ -26,17 +40,24 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   activeBuild,
   compareBuild,
   calcTimeMs,
+  esiSession,
+  cloudSession,
+  savedSkillProfiles,
   onRenameFit,
-  onChangeSkillLevel,
+  onChangeSkillProfile,
   onSelectSdeBuild,
   onSelectCompareBuild,
   onOpenImport,
   onOpenShare,
+  onOpenCompareFits,
+  onOpenLocalEsi,
+  onOpenCloudSync,
   onCopyEft,
   onExportZip,
   onImportZipFile,
 }) => {
   const zipInputRef = useRef<HTMLInputElement>(null);
+  const allProfiles = [...BUILTIN_PROFILES, ...savedSkillProfiles];
 
   return (
     <header className="top-toolbar">
@@ -45,9 +66,19 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           ◈
         </span>
         <h1 className="brand-title">opyfa</h1>
-        <span className="badge-local" title="Fits & SDE bundles stored locally in IndexedDB">
-          LOCAL
-        </span>
+        <button
+          id="btn-cloud-sync"
+          type="button"
+          className={cloudSession ? 'badge-cloud' : 'badge-local'}
+          onClick={onOpenCloudSync}
+          title={
+            cloudSession
+              ? `Cloud Sync active as ${cloudSession.characterName} (publicData only)`
+              : 'Local-Only (IndexedDB) — click to configure optional Cloud Sync'
+          }
+        >
+          {cloudSession ? 'SYNC' : 'LOCAL'}
+        </button>
       </div>
 
       {fit && (
@@ -64,15 +95,19 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           <select
             id="skill-profile-select"
             className="toolbar-select"
-            value={fit.skills.default_level}
-            onChange={(e) => onChangeSkillLevel(Number(e.target.value))}
+            value={fit.skills.name}
+            onChange={(e) => {
+              const found = allProfiles.find((p) => p.name === e.target.value);
+              if (found) onChangeSkillProfile(found);
+            }}
             title="Character Skill Profile"
             aria-label="Character Skill Profile"
           >
-            <option value={5}>Skills: All V</option>
-            <option value={4}>Skills: All IV</option>
-            <option value={3}>Skills: All III</option>
-            <option value={0}>Skills: All 0</option>
+            {allProfiles.map((p) => (
+              <option key={p.name} value={p.name}>
+                Skills: {p.name}
+              </option>
+            ))}
           </select>
         </div>
       )}
@@ -108,6 +143,15 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           >
             Share
           </button>
+          <button
+            id="btn-compare-fits"
+            type="button"
+            className="tb-btn"
+            onClick={onOpenCompareFits}
+            title="Compare any two saved fits side-by-side"
+          >
+            Compare Fits
+          </button>
         </div>
 
         <div className="toolbar-group">
@@ -128,6 +172,15 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             title="Import portable .zip backup (or drag & drop a .zip anywhere)"
           >
             Import .zip
+          </button>
+          <button
+            id="btn-local-esi"
+            type="button"
+            className={`tb-btn ${esiSession ? 'tb-btn-good' : ''}`}
+            onClick={onOpenLocalEsi}
+            title="Local-Only EVE ESI (PKCE) — character skills, implants, and fittings"
+          >
+            {esiSession ? `ESI: ${esiSession.characterName}` : 'ESI (PKCE)'}
           </button>
           <input
             ref={zipInputRef}

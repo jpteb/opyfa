@@ -8,63 +8,49 @@ See [`docs/design.md`](docs/design.md) for the full architecture and phased road
 
 ```text
 /
+├── .github/workflows/
+│   ├── ci.yml                # Automated Rust tests, Pyfa oracle regression, WASM & web-ui build
+│   └── deploy-pages.yml      # One-click static deployment to GitHub Pages
 ├── crates/
 │   ├── eve-sde-compiler/     # CLI: CCP SDE (SQLite) -> compact postcard+zstd bundle + sde-manifest.json
 │   ├── eve-dogma-core/       # Pure Rust: Multi-pass Dogma engine, stacking penalties, cap sim, RAH, spool-up
 │   ├── eve-fit-formats/      # Pure Rust: EFT, EVE DNA, #fit=... URL hash, and portable .zip library
-│   └── eve-dogma-wasm/       # Thin wasm-bindgen bridge exposing core & formats to web-ui
+│   ├── eve-dogma-wasm/       # Thin wasm-bindgen bridge exposing core & formats to web-ui
+│   └── opyfa-sync-server/    # Optional lightweight Cloud Sync API keyed on EVE SSO (character_id, owner_hash)
 ├── fixtures/
 │   └── pyfa-oracle/          # JSON regression fixtures validated within <= 0.01% tolerance
 └── web-ui/                   # Vite + React + TypeScript 3-pane desktop & tabbed mobile SPA
 ```
 
-## Quick Start
+## Easiest Hosting (Static Zero-Backend Deployment)
 
-### 1. Run Rust tests & Pyfa oracle regression suite
+Because `opyfa` runs 100% in the browser (WASM + static `.bin.zst` SDE bundles + `IndexedDB`), **GitHub Pages** is already pre-configured via `.github/workflows/deploy-pages.yml`:
+
+1. Push `main` to GitHub (`jpteb/opyfa`).
+2. Open **Repository Settings → Pages → Build and deployment → Source** and select **GitHub Actions**.
+3. Every push to `main` automatically builds WASM + `web-ui` and publishes live at `https://jpteb.github.io/opyfa/`.
+
+Alternatively, deploy `web-ui/dist` to **Cloudflare Pages** or **Netlify** with zero server maintenance.
+
+If you later want opt-in multi-device Cloud Sync (Phase 4), deploy `crates/opyfa-sync-server` (includes a ready-to-use `Dockerfile`) to any container host (Fly.io, Google Cloud Run, Render, or a small VPS) and paste its URL into the **LOCAL / SYNC** modal.
+
+## Local Development
 
 ```bash
+# 1. Run all Rust tests (including Pyfa oracle regression suite & sync server tests)
 cargo test --workspace
-```
 
-### 2. Compile SDE bundles
-
-Generate the built-in sample SDE bundles (Equinox 22.01 & Revenant 22.02):
-
-```bash
+# 2. Generate sample SDE bundles (or compile a real CCP SQLite SDE)
 cargo run -p eve-sde-compiler -- compile-sample --out-dir web-ui/public/sde
-```
 
-Or compile an official CCP / Fuzzwork SQLite SDE (`sqlite-latest.sqlite`):
-
-```bash
-cargo run --release -p eve-sde-compiler -- compile \
-  --sqlite path/to/sqlite-latest.sqlite \
-  --out-dir web-ui/public/sde \
-  --build 2710450 \
-  --label "Revenant 22.02" \
-  --release-date 2024-11-12
-```
-
-### 3. Build WebAssembly bindings
-
-```bash
+# 3. Compile WASM bindings
 cargo build --release --target wasm32-unknown-unknown -p eve-dogma-wasm
 wasm-bindgen target/wasm32-unknown-unknown/release/eve_dogma_wasm.wasm \
-  --target web \
-  --out-dir web-ui/src/wasm-pkg
+  --target web --out-dir web-ui/src/wasm-pkg
+
+# 4. Run web-ui
+cd web-ui && pnpm install && pnpm dev
+
+# 5. (Optional) Run local opt-in Cloud Sync server
+cargo run -p opyfa-sync-server
 ```
-
-### 4. Run the Web UI
-
-```bash
-cd web-ui
-pnpm install
-pnpm dev
-```
-
-## Key Features Implemented
-
-- **Pure Rust Dogma Engine (`eve-dogma-core`)**: Strict EVE modifier operation ordering (`PreAssign` → `PreMul`/`PreDiv` → `ModAdd`/`ModSub` → stacking-penalized `PostMul`/`PostDiv`/`PostPercent` → `PostAssign`), stacking exemptions for skills/hulls/charges/implants/subsystems, discrete-event capacitor stability simulation, Reactive Armor Hardener convergence, Triglavian spool-up, Abyssal mutaplasmid attribute overrides, and missing-type graceful degradation.
-- **Compact Versioned SDE Pipeline (`eve-sde-compiler`)**: Strips CCP SDE down to fitting-relevant categories, separates numeric engine tables from UI strings, compresses with `postcard` + `zstd`, and maintains `sde-manifest.json`.
-- **Portable Formats (`eve-fit-formats`)**: Full EFT & EVE DNA import/export, serverless `#fit=...` compressed URL sharing with 1,800-char length warning safeguard, and one-click `.zip` library export/import (`library.json` manifest + EFT directory tree fallback with Merge/Replace modes).
-- **High-Density Web UI (`web-ui`)**: Resizable 3-pane desktop layout (`≥ 1024px`) with keyboard shortcuts (`Ctrl+K` / `/`, `Del`, `Shift+Click` overheat, `Ctrl+C`/`Ctrl+V` EFT), right-click meta-variant swapping, drag-and-drop fitting, SDE Version Switcher, Cross-Version Fit Comparison with inline green/red stat deltas, responsive mobile layout (`< 1024px`) with pinned vitals & bottom tabs, and pluggable `StorageProvider` (`IndexedDB` by default).

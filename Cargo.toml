@@ -5,6 +5,7 @@ members = [
     "crates/eve-fit-formats",
     "crates/eve-sde-compiler",
     "crates/eve-dogma-wasm",
+    "crates/opyfa-sync-server",
 ]
 
 [workspace.package]

@@ -160,6 +160,17 @@ impl WasmDogmaEngine {
         to_js(&self.summarize_type(type_id))
     }
 
+    /// Return raw SDE base attributes (`{ [attr_id]: value }`) for Abyssal mutaplasmid rolling.
+    pub fn get_base_attributes(&self, type_id: u32) -> Result<JsValue, JsValue> {
+        let mut map = std::collections::BTreeMap::new();
+        if let Some(td) = self.engine.sde().numeric.type_dogma.get(&type_id) {
+            for &(aid, val) in &td.attributes {
+                map.insert(aid, val);
+            }
+        }
+        to_js(&map)
+    }
+
     /// Return meta variants for a module `type_id` (for right-click variant swapping).
     pub fn get_meta_variants(&self, type_id: u32) -> Result<JsValue, JsValue> {
         let variants: Vec<ItemSummaryJs> = self
