@@ -49,6 +49,12 @@ export interface ProjectedEffect {
   count: number;
 }
 
+export interface ProjectedFitRef {
+  fit_id: string;
+  active: boolean;
+  count: number;
+}
+
 export type AdditionsTab =
   | 'drones'
   | 'fighters'
@@ -85,7 +91,9 @@ export interface FitState {
   boosters: FittedAugmentation[];
   cargo: CargoItem[];
   projected?: ProjectedEffect[];
+  projected_fits?: ProjectedFitRef[];
   command_bursts?: ProjectedEffect[];
+  command_fits?: ProjectedFitRef[];
   notes?: string;
   skills: SkillProfile;
   damage_profile: DamageProfile;

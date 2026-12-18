@@ -2178,4 +2178,223 @@ body,
   border-color: var(--accent);
 }
 
+/* ==========================================================================
+   Pyfa-style Top Fit Tab Bar (CenterPane)
+   ========================================================================== */
+.fit-tab-bar {
+  display: flex;
+  align-items: stretch;
+  background: var(--bg-0);
+  border-bottom: 1px solid var(--border-strong);
+  flex-shrink: 0;
+  min-height: 29px;
+}
+
+.fit-tab-scroll {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 3px 6px 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex: 1;
+  min-width: 0;
+}
+
+.fit-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 230px;
+  padding: 4px 7px 5px 9px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 4px 4px 0 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.fit-tab:hover {
+  background: var(--bg-3);
+  color: var(--text-0);
+}
+
+.fit-tab.active {
+  background: var(--bg-1);
+  color: var(--text-0);
+  border-color: var(--border-strong);
+  box-shadow: inset 0 2px 0 var(--accent);
+  position: relative;
+  margin-bottom: -1px;
+  padding-bottom: 6px;
+}
+
+.fit-tab-hull {
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.fit-tab:not(.active) .fit-tab-hull {
+  color: var(--text-1);
+  opacity: 0.85;
+}
+
+.fit-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fit-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+.fit-tab-close:hover {
+  background: rgba(239, 68, 68, 0.25);
+  color: #fca5a5;
+}
+
+.fit-tab-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 24px;
+  height: 24px;
+  margin: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.fit-tab-add:hover {
+  background: var(--bg-2);
+  border-color: var(--border);
+  color: var(--text-0);
+}
+
+/* ==========================================================================
+   Saved-Fit Pickers for Projected & Command Tabs
+   ========================================================================== */
+.saved-fit-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.saved-fit-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-1);
+  white-space: nowrap;
+}
+
+.saved-fit-select {
+  flex: 1;
+  min-width: 180px;
+  background: var(--bg-1);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  color: var(--text-0);
+  font-size: 11.5px;
+  padding: 3px 6px;
+}
+
+.saved-fit-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.saved-fit-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.saved-fit-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.saved-fit-sub {
+  font-size: 10.5px;
+}
+
+.saved-fit-badge {
+  display: inline-block;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: var(--accent);
+}
+
+.saved-fit-badge-cmd {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #34d399;
+}
+
+.unbonused-pill {
+  font-size: 9.5px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fbbf24;
+}
+
+.standalone-details {
+  font-size: 10.5px;
+}
+
+.standalone-summary {
+  cursor: pointer;
+  user-select: none;
+  padding: 2px 0;
+}
+
+.standalone-summary:hover {
+  color: var(--text-1);
+}
+
+.standalone-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+}
+
 

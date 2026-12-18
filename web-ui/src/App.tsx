@@ -79,6 +79,7 @@ export function App() {
   const [loadingMsg, setLoadingMsg] = useState<string>('Loading SDE & WASM engine...');
 
   const [library, setLibrary] = useState<FitLibrary>(() => createStarterFits());
+  const [openFitIds, setOpenFitIds] = useState<string[]>([]);
   const [activeFitId, setActiveFitId] = useState<string | null>(null);
   const [selectedModuleIndices, setSelectedModuleIndices] = useState<number[]>([]);
   const [additionsTab, setAdditionsTab] = useState<AdditionsTab>('drones');
@@ -129,6 +130,36 @@ export function App() {
     setToast(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  const openFitInTab = useCallback((fitId: string) => {
+    setOpenFitIds((prev) => (prev.includes(fitId) ? prev : [...prev, fitId]));
+    setActiveFitId(fitId);
+    setSelectedModuleIndices([]);
+    setMobileTab('fit');
+  }, []);
+
+  const closeFitTab = useCallback(
+    (fitId: string) => {
+      setOpenFitIds((prev) => {
+        const idx = prev.indexOf(fitId);
+        if (idx < 0) return prev;
+        const next = prev.filter((id) => id !== fitId);
+        if (activeFitId === fitId) {
+          const fallback = next[Math.min(idx, next.length - 1)] ?? null;
+          setActiveFitId(fallback);
+          setSelectedModuleIndices([]);
+        }
+        return next;
+      });
+    },
+    [activeFitId],
+  );
+
+  const closeOtherTabs = useCallback((fitId: string) => {
+    setOpenFitIds([fitId]);
+    setActiveFitId(fitId);
+    setSelectedModuleIndices([]);
   }, []);
 
   // Boot: handle optional PKCE callback, load manifest/SDE/WASM, IndexedDB library, and #fit=... URL hash
@@ -196,7 +227,7 @@ export function App() {
         setShips(loadedEngine.list_ships() as ItemSummary[]);
         setMarketTree(loadedEngine.get_market_tree() as MarketGroupNode[]);
 
-        // Migrate older starter fits cleanly to v3 real Tranquility starter fits
+        // Migrate older starter fits cleanly to v4 real Tranquility starter fits
         const starter = createStarterFits();
         const starterIds = new Set(starter.fits.map((f) => f.id));
         let initialLib: FitLibrary;
@@ -217,6 +248,12 @@ export function App() {
           initialLib.fits[0]?.id ??
           null;
 
+        const validIds = new Set(initialLib.fits.map((f) => f.id));
+        let initialOpenIds = (settings.openFitIds ?? []).filter((id) => validIds.has(id));
+        if (initialFitId && !initialOpenIds.includes(initialFitId)) {
+          initialOpenIds = [...initialOpenIds, initialFitId];
+        }
+
         // Hydrate shared fit from URL fragment (#fit=...)
         if (window.location.hash.startsWith('#fit=')) {
           try {
@@ -229,6 +266,7 @@ export function App() {
               fits: [decoded, ...initialLib.fits],
             };
             initialFitId = decoded.id;
+            initialOpenIds = [...initialOpenIds, decoded.id];
             showToast(`Loaded shared fit "${decoded.name}" from URL`);
           } catch (e) {
             console.warn('Invalid #fit= fragment:', e);
@@ -236,6 +274,7 @@ export function App() {
         }
 
         setLibrary(initialLib);
+        setOpenFitIds(initialOpenIds);
         setActiveFitId(initialFitId);
         setLoadingMsg('');
       } catch (e) {
@@ -262,12 +301,13 @@ export function App() {
       .saveSettings({
         activeSdeBuild: activeBuild,
         activeFitId: activeFitId ?? undefined,
+        openFitIds,
         esiClientId,
         cloudSync: cloudConfig,
         savedSkillProfiles,
       })
       .catch(() => {});
-  }, [activeBuild, activeFitId, esiClientId, cloudConfig, savedSkillProfiles]);
+  }, [activeBuild, activeFitId, openFitIds, esiClientId, cloudConfig, savedSkillProfiles]);
 
   // Switch active SDE build
   const handleSelectSdeBuild = useCallback(
@@ -325,6 +365,11 @@ export function App() {
     [library.fits, activeFitId],
   );
 
+  const openFits = useMemo(() => {
+    const byId = new Map(library.fits.map((f) => [f.id, f]));
+    return openFitIds.map((id) => byId.get(id)).filter((f): f is FitState => f !== undefined);
+  }, [library.fits, openFitIds]);
+
   const updateActiveFit = useCallback(
     (updater: (fit: FitState) => FitState) => {
       if (!activeFitId) return;
@@ -340,15 +385,15 @@ export function App() {
     (fit: FitState): ShipStats | null => {
       if (!engine) return null;
       try {
-        return engine.calculate_fit(fit) as ShipStats;
+        return engine.calculate_fit_with_context(fit, library.fits) as ShipStats;
       } catch {
         return null;
       }
     },
-    [engine],
+    [engine, library.fits],
   );
 
-  // Real-time WASM calculation + optional cross-version diff
+  // Real-time WASM calculation (resolving saved Projected & Command fits) + optional cross-version diff
   const { stats, delta, calcTimeMs } = useMemo<{
     stats: ShipStats | null;
     delta: StatsDelta | null;
@@ -357,16 +402,20 @@ export function App() {
     if (!engine || !activeFit) return { stats: null, delta: null, calcTimeMs: null };
     const t0 = performance.now();
     try {
-      const computed = engine.calculate_fit(activeFit) as ShipStats;
+      const computed = engine.calculate_fit_with_context(activeFit, library.fits) as ShipStats;
       const cmpDelta = compareEngine
-        ? (engine.compare_fit_vs(compareEngine, activeFit) as StatsDelta)
+        ? (engine.compare_fit_vs_with_context(
+            compareEngine,
+            activeFit,
+            library.fits,
+          ) as StatsDelta)
         : null;
       return { stats: computed, delta: cmpDelta, calcTimeMs: performance.now() - t0 };
     } catch (e) {
       console.error('Calculation error:', e);
       return { stats: null, delta: null, calcTimeMs: null };
     }
-  }, [engine, compareEngine, activeFit]);
+  }, [engine, compareEngine, activeFit, library.fits]);
 
   // Market item search via WASM
   const marketItems = useMemo<ItemSummary[]>(() => {
@@ -473,9 +522,9 @@ export function App() {
       folders: Array.from(new Set([...prev.folders, importedFits[0].folder])).sort(),
       fits: [...importedFits, ...prev.fits],
     }));
-    setActiveFitId(importedFits[0].id);
+    openFitInTab(importedFits[0].id);
     showToast(`Imported ${importedFits.length} fittings from ESI`);
-  }, [esiSession, showToast]);
+  }, [esiSession, openFitInTab, showToast]);
 
   const handleEsiDisconnect = useCallback(async () => {
     await defaultStorageProvider.saveLocalEsiSession(null);
@@ -502,7 +551,14 @@ export function App() {
       return;
     }
     setLibrary(env.library);
-    if (env.library.fits.length > 0) setActiveFitId(env.library.fits[0].id);
+    if (env.library.fits.length > 0) {
+      const firstId = env.library.fits[0].id;
+      setOpenFitIds([firstId]);
+      setActiveFitId(firstId);
+    } else {
+      setOpenFitIds([]);
+      setActiveFitId(null);
+    }
     setCloudConfig((prev) => ({
       ...prev,
       enabled: true,
@@ -710,6 +766,58 @@ export function App() {
       showToast(`Added ${name} fleet boost`);
     },
     [getCompatibleCharges, getItemInfo, updateActiveFit, showToast],
+  );
+
+  const handleAddProjectedFit = useCallback(
+    (sourceFitId: string) => {
+      if (!activeFit || sourceFitId === activeFit.id) return;
+      const src = library.fits.find((f) => f.id === sourceFitId);
+      if (!src) return;
+      updateActiveFit((fit) => {
+        const cur = fit.projected_fits ?? [];
+        const existingIdx = cur.findIndex((p) => p.fit_id === sourceFitId);
+        if (existingIdx >= 0) {
+          return {
+            ...fit,
+            projected_fits: cur.map((p, i) =>
+              i === existingIdx ? { ...p, active: true, count: Math.min(20, p.count + 1) } : p,
+            ),
+          };
+        }
+        return {
+          ...fit,
+          projected_fits: [...cur, { fit_id: sourceFitId, active: true, count: 1 }],
+        };
+      });
+      setAdditionsTab('projected');
+      showToast(`Projected [${getShipName(src.ship_type_id)}] ${src.name}`);
+    },
+    [activeFit, library.fits, updateActiveFit, getShipName, showToast],
+  );
+
+  const handleAddCommandFit = useCallback(
+    (sourceFitId: string) => {
+      if (!activeFit || sourceFitId === activeFit.id) return;
+      const src = library.fits.find((f) => f.id === sourceFitId);
+      if (!src) return;
+      updateActiveFit((fit) => {
+        const cur = fit.command_fits ?? [];
+        const existingIdx = cur.findIndex((c) => c.fit_id === sourceFitId);
+        if (existingIdx >= 0) {
+          return {
+            ...fit,
+            command_fits: cur.map((c, i) => (i === existingIdx ? { ...c, active: true } : c)),
+          };
+        }
+        return {
+          ...fit,
+          command_fits: [...cur, { fit_id: sourceFitId, active: true, count: 1 }],
+        };
+      });
+      setAdditionsTab('command');
+      showToast(`Linked Command fit [${getShipName(src.ship_type_id)}] ${src.name}`);
+    },
+    [activeFit, library.fits, updateActiveFit, getShipName, showToast],
   );
 
   // Fit mutations
@@ -1081,8 +1189,7 @@ export function App() {
           folders: Array.from(new Set([...prev.folders, imported.folder])),
           fits: [imported, ...prev.fits],
         }));
-        setActiveFitId(imported.id);
-        setMobileTab('fit');
+        openFitInTab(imported.id);
         showToast(
           warnings.length > 0
             ? `Imported "${imported.name}" (${warnings.length} warnings)`
@@ -1093,7 +1200,7 @@ export function App() {
         return e instanceof Error ? e.message : String(e);
       }
     },
-    [engine, showToast],
+    [engine, openFitInTab, showToast],
   );
 
   const handleCopyEft = useCallback(() => {
@@ -1155,11 +1262,14 @@ export function App() {
     (mode: 'merge_skip' | 'merge_rename' | 'replace') => {
       if (!zipImportData) return;
       const incoming = zipImportData.library;
+      let firstAddedId: string | null = null;
       setLibrary((prev) => {
         const ensureIds = (fits: FitState[]) => fits.map((f) => ({ ...f, id: f.id || makeId() }));
         if (mode === 'replace') {
           const replaced = { ...incoming, fits: ensureIds(incoming.fits) };
-          setActiveFitId(replaced.fits[0]?.id ?? null);
+          const firstId = replaced.fits[0]?.id ?? null;
+          setOpenFitIds(firstId ? [firstId] : []);
+          setActiveFitId(firstId);
           return replaced;
         }
         const existingKeys = new Set(
@@ -1173,19 +1283,23 @@ export function App() {
             if (mode === 'merge_skip') continue;
             fit.name = `${fit.name} (Imported)`;
           }
+          if (!firstAddedId) firstAddedId = fit.id;
           existingKeys.add(`${fit.folder}|${fit.ship_type_id}|${fit.name.toLowerCase()}`);
           mergedFits.push(fit);
         }
         return {
-          version: 1,
+          version: prev.version ?? 4,
           folders: Array.from(new Set([...prev.folders, ...incoming.folders])).sort(),
           fits: mergedFits,
         };
       });
+      if (firstAddedId && mode !== 'replace') {
+        openFitInTab(firstAddedId);
+      }
       showToast(`Imported ${incoming.fits.length} fits (${mode.replace('_', ' ')})`);
       setZipImportData(null);
     },
-    [zipImportData, showToast],
+    [zipImportData, openFitInTab, showToast],
   );
 
   // Global keyboard shortcuts (Ctrl+K / '/', Del, Ctrl+C, Ctrl+V)
@@ -1401,9 +1515,7 @@ export function App() {
             onSearchQueryChange={setSearchQuery}
             onSlotFilterChange={setSlotFilter}
             onSelectFit={(id) => {
-              setActiveFitId(id);
-              setSelectedModuleIndices([]);
-              setMobileTab('fit');
+              openFitInTab(id);
             }}
             onCreateFitForShip={(ship) => {
               const newFit: FitState = {
@@ -1425,10 +1537,8 @@ export function App() {
                 folders: Array.from(new Set([...prev.folders, 'Custom'])),
                 fits: [newFit, ...prev.fits],
               }));
-              setActiveFitId(newFit.id);
-              setSelectedModuleIndices([]);
-              setMobileTab('fit');
-              showToast(`Created fit for ${ship.name}`);
+              openFitInTab(newFit.id);
+              showToast(`Created fit for ${ship.name} in new tab`);
             }}
             onDuplicateFit={(fit) => {
               const dup: FitState = {
@@ -1437,16 +1547,20 @@ export function App() {
                 name: `${fit.name} (Copy)`,
               };
               setLibrary((prev) => ({ ...prev, fits: [dup, ...prev.fits] }));
-              setActiveFitId(dup.id);
+              openFitInTab(dup.id);
             }}
             onDeleteFit={(fitId) => {
               setLibrary((prev) => {
-                const nextFits = prev.fits.filter((f) => f.id !== fitId);
-                if (activeFitId === fitId) {
-                  setActiveFitId(nextFits[0]?.id ?? null);
-                }
+                const nextFits = prev.fits
+                  .filter((f) => f.id !== fitId)
+                  .map((f) => ({
+                    ...f,
+                    projected_fits: f.projected_fits?.filter((p) => p.fit_id !== fitId),
+                    command_fits: f.command_fits?.filter((c) => c.fit_id !== fitId),
+                  }));
                 return { ...prev, fits: nextFits };
               });
+              closeFitTab(fitId);
             }}
             onAddItemToFit={handleAddItemToFit}
             getShipName={getShipName}
@@ -1459,6 +1573,27 @@ export function App() {
           <CenterPane
             fit={activeFit}
             stats={stats}
+            openFits={openFits}
+            activeFitId={activeFitId}
+            onSelectFitTab={openFitInTab}
+            onCloseFitTab={closeFitTab}
+            onCloseOtherTabs={closeOtherTabs}
+            onDuplicateFitTab={(fit) => {
+              const dup: FitState = {
+                ...structuredClone(fit),
+                id: makeId(),
+                name: `${fit.name} (Copy)`,
+              };
+              setLibrary((prev) => ({ ...prev, fits: [dup, ...prev.fits] }));
+              openFitInTab(dup.id);
+              showToast(`Duplicated "${fit.name}" in new tab`);
+            }}
+            onNewFitTab={() => {
+              setLeftTab('ships');
+              setMobileTab('browse');
+              showToast('Choose a hull in Ships to open a new fit tab');
+            }}
+            getShipName={getShipName}
             selectedModuleIndices={selectedModuleIndices}
             onSelectModules={setSelectedModuleIndices}
             onCycleModuleState={handleCycleModuleState}
@@ -1493,6 +1628,9 @@ export function App() {
             additions={{
               activeTab: additionsTab,
               onChangeTab: setAdditionsTab,
+              libraryFits: library.fits,
+              getShipName,
+              onOpenFitInTab: openFitInTab,
               onUpdateDroneActive: (idx, diff) =>
                 updateActiveFit((fit) => ({
                   ...fit,
@@ -1594,6 +1732,26 @@ export function App() {
                   ...fit,
                   boosters: fit.boosters.filter((_, i) => i !== idx),
                 })),
+              onAddProjectedFit: handleAddProjectedFit,
+              onToggleProjectedFit: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  projected_fits: (fit.projected_fits ?? []).map((p, i) =>
+                    i === idx ? { ...p, active: !p.active } : p,
+                  ),
+                })),
+              onUpdateProjectedFitCount: (idx, diff) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  projected_fits: (fit.projected_fits ?? []).map((p, i) =>
+                    i === idx ? { ...p, count: Math.max(1, Math.min(20, p.count + diff)) } : p,
+                  ),
+                })),
+              onRemoveProjectedFit: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  projected_fits: (fit.projected_fits ?? []).filter((_, i) => i !== idx),
+                })),
               onAddProjected: handleAddProjected,
               onToggleProjected: (idx) =>
                 updateActiveFit((fit) => ({
@@ -1620,6 +1778,19 @@ export function App() {
                 updateActiveFit((fit) => ({
                   ...fit,
                   projected: (fit.projected ?? []).filter((_, i) => i !== idx),
+                })),
+              onAddCommandFit: handleAddCommandFit,
+              onToggleCommandFit: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  command_fits: (fit.command_fits ?? []).map((c, i) =>
+                    i === idx ? { ...c, active: !c.active } : c,
+                  ),
+                })),
+              onRemoveCommandFit: (idx) =>
+                updateActiveFit((fit) => ({
+                  ...fit,
+                  command_fits: (fit.command_fits ?? []).filter((_, i) => i !== idx),
                 })),
               onAddCommandBurst: handleAddCommandBurst,
               onToggleCommandBurst: (idx) =>

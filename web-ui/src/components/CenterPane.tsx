@@ -28,6 +28,14 @@ export type CenterAdditionsHandlers = Omit<
 interface CenterPaneProps {
   fit: FitState | null;
   stats: ShipStats | null;
+  openFits: FitState[];
+  activeFitId: string | null;
+  onSelectFitTab: (fitId: string) => void;
+  onCloseFitTab: (fitId: string) => void;
+  onCloseOtherTabs: (fitId: string) => void;
+  onDuplicateFitTab: (fit: FitState) => void;
+  onNewFitTab: () => void;
+  getShipName: (typeId: number) => string;
   selectedModuleIndices: number[];
   onSelectModules: (indices: number[]) => void;
   onCycleModuleState: (idx: number, shiftKey: boolean) => void;
@@ -110,6 +118,14 @@ function placeSubmenu(anchor: AnchorRect, width: number, estimatedHeight: number
 export const CenterPane: React.FC<CenterPaneProps> = ({
   fit,
   stats,
+  openFits,
+  activeFitId,
+  onSelectFitTab,
+  onCloseFitTab,
+  onCloseOtherTabs,
+  onDuplicateFitTab,
+  onNewFitTab,
+  getShipName,
   selectedModuleIndices,
   onSelectModules,
   onCycleModuleState,
@@ -132,6 +148,9 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
   const [selectionAnchor, setSelectionAnchor] = useState<number | null>(null);
   const [additionsCollapsed, setAdditionsCollapsed] = useState(false);
   const [additionsHeight, setAdditionsHeight] = useState(200);
+  const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; fit: FitState } | null>(
+    null,
+  );
   const [contextMenu, setContextMenu] = useState<
     | { kind: 'module'; x: number; y: number; moduleIndex: number; targetIndices: number[] }
     | { kind: 'empty'; x: number; y: number; slot: SlotType }
@@ -180,6 +199,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
     setContextMenu(null);
     setActiveSubmenu(null);
     setActiveChargeSub(null);
+    setTabContextMenu(null);
   };
 
   useEffect(() => {
@@ -187,15 +207,122 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
       setContextMenu(null);
       setActiveSubmenu(null);
       setActiveChargeSub(null);
+      setTabContextMenu(null);
     };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
   }, []);
 
+  const renderFitTabBar = () => (
+    <div className="fit-tab-bar" role="tablist" aria-label="Open Fits">
+      <div className="fit-tab-scroll">
+        {openFits.map((tabFit) => {
+          const isActive = tabFit.id === activeFitId;
+          const hull = getShipName(tabFit.ship_type_id);
+          return (
+            <div
+              key={tabFit.id}
+              role="tab"
+              aria-selected={isActive}
+              className={`fit-tab ${isActive ? 'active' : ''}`}
+              title={`${hull}: ${tabFit.name} (middle-click to close)`}
+              onClick={() => onSelectFitTab(tabFit.id)}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  onCloseFitTab(tabFit.id);
+                }
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setContextMenu(null);
+                setTabContextMenu({
+                  x: Math.max(8, Math.min(e.clientX, window.innerWidth - 200)),
+                  y: Math.max(8, Math.min(e.clientY, window.innerHeight - 130)),
+                  fit: tabFit,
+                });
+              }}
+            >
+              <span className="fit-tab-hull">{hull}:</span>
+              <span className="fit-tab-name">{tabFit.name}</span>
+              <button
+                type="button"
+                className="fit-tab-close"
+                aria-label={`Close ${tabFit.name}`}
+                title="Close tab"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCloseFitTab(tabFit.id);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      <button
+        id="btn-new-fit-tab"
+        type="button"
+        className="fit-tab-add"
+        title="Open a new fit tab (choose hull in Ships)"
+        onClick={onNewFitTab}
+      >
+        +
+      </button>
+      {tabContextMenu && (
+        <div
+          className="context-menu"
+          style={{ left: tabContextMenu.x, top: tabContextMenu.y, width: 195 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="ctx-section">
+            <button
+              type="button"
+              className="ctx-item"
+              onClick={() => {
+                onDuplicateFitTab(tabContextMenu.fit);
+                setTabContextMenu(null);
+              }}
+            >
+              <span>Duplicate in New Tab</span>
+            </button>
+            <button
+              type="button"
+              className="ctx-item"
+              onClick={() => {
+                onCloseFitTab(tabContextMenu.fit.id);
+                setTabContextMenu(null);
+              }}
+            >
+              <span>Close Tab</span>
+            </button>
+            {openFits.length > 1 && (
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  onCloseOtherTabs(tabContextMenu.fit.id);
+                  setTabContextMenu(null);
+                }}
+              >
+                <span>Close Other Tabs</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   if (!fit || !stats) {
     return (
       <main className="pane center-pane">
-        <div className="empty-state">Select a fit or choose a ship hull to begin fitting.</div>
+        {renderFitTabBar()}
+        <div className="empty-state">
+          No fit tabs open. Click a saved fit in <strong>Fits</strong> or pick a hull in{' '}
+          <strong>Ships</strong> to open a new tab.
+        </div>
       </main>
     );
   }
@@ -903,6 +1030,8 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
         }
       }}
     >
+      {renderFitTabBar()}
+
       {stats.warnings.length > 0 && (
         <div className="warnings-strip" role="alert">
           {stats.warnings.map((w, i) => (

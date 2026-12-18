@@ -108,6 +108,17 @@ pub struct ProjectedEffect {
     pub count: u32,
 }
 
+/// Reference to a saved fit in the library used as a Projected fit (e.g., Logi / EWAR ship)
+/// or Command fit (e.g., Claymore / Damnation / Vulture with real hull, skill, and Mindlink bonuses).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectedFitRef {
+    pub fit_id: String,
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default = "default_one")]
+    pub count: u32,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -236,7 +247,11 @@ pub struct FitState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projected: Vec<ProjectedEffect>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projected_fits: Vec<ProjectedFitRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command_bursts: Vec<ProjectedEffect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_fits: Vec<ProjectedFitRef>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
     #[serde(default)]
@@ -260,7 +275,9 @@ impl FitState {
             boosters: Vec::new(),
             cargo: Vec::new(),
             projected: Vec::new(),
+            projected_fits: Vec::new(),
             command_bursts: Vec::new(),
+            command_fits: Vec::new(),
             notes: String::new(),
             skills: SkillProfile::all_v(),
             damage_profile: DamageProfile::uniform(),

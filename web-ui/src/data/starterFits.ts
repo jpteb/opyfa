@@ -177,9 +177,41 @@ export function createStarterFits(): FitLibrary {
     damage_profile: { em: 0.25, thermal: 0.25, kinetic: 0.25, explosive: 0.25 },
   };
 
+  const claymore: FitState = {
+    id: 'fit-claymore-links',
+    name: 'Shield/Skirmish Links',
+    ship_type_id: 22468, // Claymore
+    folder: 'Fleet/Command Ships',
+    tags: ['links', 'command', 'shield'],
+    modules: [
+      mod(43555, 'High', 'Active', 42695), // Shield Command Burst II + Shield Harmonizing Charge
+      mod(43555, 'High', 'Active', 42696), // Shield Command Burst II + Shield Extension Charge
+      mod(43556, 'High', 'Active', 42840), // Skirmish Command Burst II + Rapid Deployment Charge
+      mod(35659, 'Mid', 'Active'), // 50MN Y-T8 Compact Microwarpdrive
+      mod(3841, 'Mid', 'Online'), // Large Shield Extender II
+      mod(3841, 'Mid', 'Online'),
+      mod(2281, 'Mid', 'Active'), // Multispectrum Shield Hardener II
+      mod(2281, 'Mid', 'Active'),
+      mod(2048, 'Low', 'Online'), // Damage Control II
+      mod(43896, 'Rig', 'Online'), // Medium Command Processor I
+      mod(31790, 'Rig', 'Online'), // Medium Core Defense Field Extender I
+    ],
+    drones: [],
+    implants: [{ type_id: 21888, active: true }], // Shield Command Mindlink
+    boosters: [],
+    cargo: [],
+    skills: { name: 'All V', default_level: 5 },
+    damage_profile: { em: 0.25, thermal: 0.25, kinetic: 0.25, explosive: 0.25 },
+  };
+
   return {
-    version: 3,
-    folders: ['PVP/Frigates', 'PVP/Cruisers', 'PVE/Strategic Cruisers'],
-    fits: [rifter, caracal, vexor, vedmak, tengu],
+    version: 4,
+    folders: [
+      'Fleet/Command Ships',
+      'PVP/Frigates',
+      'PVP/Cruisers',
+      'PVE/Strategic Cruisers',
+    ],
+    fits: [rifter, caracal, vexor, vedmak, tengu, claymore],
   };
 }

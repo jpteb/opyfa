@@ -41,6 +41,9 @@ struct ItemNode {
     attrs: HashMap<u32, f64>,
     required_skills: Vec<u32>,
     paired_node: Option<NodeId>,
+    /// True for nodes pre-solved from an external saved fit (Projected / Command fit).
+    /// Frozen nodes do not re-apply Item/Other self-modifiers during the target fit's solve.
+    frozen: bool,
 }
 
 impl ItemNode {
@@ -88,6 +91,147 @@ impl DogmaEngine {
 
     /// Evaluate a `FitState` against the loaded SDE bundle and return a full `ShipStats` snapshot.
     pub fn calculate(&self, fit: &FitState) -> ShipStats {
+        self.calculate_with_external(fit, &[], &[])
+    }
+
+    /// Solve a standalone fit (hull, skills, modules/charges, drones, implants, boosters — no
+    /// recursion into external fits) and return its converged Dogma nodes so external ships can
+    /// project hull/skill/rig/implant-bonused modules and command bursts onto a target fit.
+    fn solve_fit_nodes_standalone(&self, fit: &FitState) -> Option<HashMap<NodeId, ItemNode>> {
+        let ship_rec = self.sde.numeric.types.get(&fit.ship_type_id)?;
+        let mut nodes: HashMap<NodeId, ItemNode> = HashMap::new();
+
+        let mut char_base = HashMap::new();
+        char_base.insert(attrs::MAX_ACTIVE_DRONES, 0.0);
+        char_base.insert(attrs::MAX_LOCKED_TARGETS, 2.0);
+        nodes.insert(
+            NodeId::Char,
+            ItemNode {
+                id: NodeId::Char,
+                type_id: 1373,
+                group_id: 1,
+                category_id: 1,
+                state: ModuleState::Online,
+                base_attrs: char_base.clone(),
+                attrs: char_base,
+                required_skills: Vec::new(),
+                paired_node: None,
+                frozen: false,
+            },
+        );
+
+        let ship_node = self.make_node(
+            NodeId::Ship,
+            ship_rec.type_id,
+            ModuleState::Online,
+            None,
+            None,
+        );
+        nodes.insert(NodeId::Ship, ship_node);
+
+        for t in self.sde.numeric.types.values() {
+            if t.category_id == categories::SKILL {
+                let lvl = fit.skills.level_for(t.type_id) as f64;
+                let mut node = self.make_node(
+                    NodeId::Skill(t.type_id),
+                    t.type_id,
+                    ModuleState::Online,
+                    None,
+                    None,
+                );
+                node.base_attrs.insert(attrs::SKILL_LEVEL, lvl);
+                node.attrs.insert(attrs::SKILL_LEVEL, lvl);
+                nodes.insert(NodeId::Skill(t.type_id), node);
+            }
+        }
+
+        for (idx, m) in fit.modules.iter().enumerate() {
+            if !self.sde.numeric.types.contains_key(&m.type_id) {
+                continue;
+            }
+            let charge_node_id = m
+                .charge_type_id
+                .filter(|cid| self.sde.numeric.types.contains_key(cid))
+                .map(|_| NodeId::Charge(idx));
+            let mod_node = self.make_node(
+                NodeId::Module(idx),
+                m.type_id,
+                m.state,
+                Some(&m.mutaplasmid_overrides),
+                charge_node_id,
+            );
+            nodes.insert(NodeId::Module(idx), mod_node);
+            if let (Some(cid), Some(cnid)) = (m.charge_type_id, charge_node_id) {
+                let charge_node =
+                    self.make_node(cnid, cid, m.state, None, Some(NodeId::Module(idx)));
+                nodes.insert(cnid, charge_node);
+            }
+        }
+
+        for (idx, imp) in fit.implants.iter().enumerate() {
+            if !self.sde.numeric.types.contains_key(&imp.type_id) {
+                continue;
+            }
+            let st = if imp.active {
+                ModuleState::Online
+            } else {
+                ModuleState::Offline
+            };
+            nodes.insert(
+                NodeId::Implant(idx),
+                self.make_node(NodeId::Implant(idx), imp.type_id, st, None, None),
+            );
+        }
+
+        for (idx, bst) in fit.boosters.iter().enumerate() {
+            if !self.sde.numeric.types.contains_key(&bst.type_id) {
+                continue;
+            }
+            let st = if bst.active {
+                ModuleState::Online
+            } else {
+                ModuleState::Offline
+            };
+            nodes.insert(
+                NodeId::Booster(idx),
+                self.make_node(NodeId::Booster(idx), bst.type_id, st, None, None),
+            );
+        }
+
+        for _pass in 0..3 {
+            let pending = self.collect_modifiers(&nodes);
+            for node in nodes.values_mut() {
+                node.reset_to_base();
+            }
+            self.apply_modifiers(&mut nodes, pending);
+        }
+
+        Some(nodes)
+    }
+
+    fn module_has_target_effect(&self, type_id: u32) -> bool {
+        let Some(td) = self.sde.numeric.type_dogma.get(&type_id) else {
+            return false;
+        };
+        td.effects.iter().any(|&(eid, _)| {
+            self.sde
+                .numeric
+                .dogma_effects
+                .get(&eid)
+                .map(|e| e.effect_category == effects::CAT_TARGET)
+                .unwrap_or(false)
+        })
+    }
+
+    /// Evaluate a `FitState` with optional external saved fits projected onto it (`projected_source_fits`)
+    /// or providing fleet command bursts (`command_source_fits`). Each external fit is first solved
+    /// standalone so its real hull, skill, rig, Mindlink implant, and charge bonuses apply accurately.
+    pub fn calculate_with_external(
+        &self,
+        fit: &FitState,
+        projected_source_fits: &[(FitState, u32)],
+        command_source_fits: &[(FitState, u32)],
+    ) -> ShipStats {
         let mut warnings = Vec::new();
 
         // Check hull existence (missing-type graceful degradation)
@@ -145,6 +289,7 @@ impl DogmaEngine {
                 attrs: char_base,
                 required_skills: Vec::new(),
                 paired_node: None,
+                frozen: false,
             },
         );
 
@@ -296,7 +441,7 @@ impl DogmaEngine {
             nodes.insert(NodeId::Booster(idx), node);
         }
 
-        // Projected external modules / effects
+        // Standalone Projected external modules / effects
         for (idx, proj) in fit.projected.iter().enumerate() {
             if !proj.active || proj.count == 0 {
                 continue;
@@ -331,7 +476,54 @@ impl DogmaEngine {
             }
         }
 
-        // Fleet Command Bursts
+        // Projected Saved Fits (solved standalone so real hull/skill/rig/implant bonuses apply)
+        let mut proj_slot = fit.projected.len();
+        for (src_fit, count) in projected_source_fits {
+            if *count == 0 {
+                continue;
+            }
+            let Some(src_nodes) = self.solve_fit_nodes_standalone(src_fit) else {
+                continue;
+            };
+            let copies = (*count as usize).min(20);
+            for (midx, m) in src_fit.modules.iter().enumerate() {
+                if !m.state.is_active_or_higher() {
+                    continue;
+                }
+                if self.sde.has_effect(m.type_id, effects::TURRET_FITTED)
+                    || self.sde.has_effect(m.type_id, effects::LAUNCHER_FITTED)
+                {
+                    continue;
+                }
+                if !self.module_has_target_effect(m.type_id) {
+                    continue;
+                }
+                let Some(src_node) = src_nodes.get(&NodeId::Module(midx)) else {
+                    continue;
+                };
+                for c in 0..copies {
+                    let nid = NodeId::Projected(proj_slot, c);
+                    nodes.insert(
+                        nid,
+                        ItemNode {
+                            id: nid,
+                            type_id: src_node.type_id,
+                            group_id: src_node.group_id,
+                            category_id: src_node.category_id,
+                            state: ModuleState::Active,
+                            base_attrs: src_node.attrs.clone(),
+                            attrs: src_node.attrs.clone(),
+                            required_skills: src_node.required_skills.clone(),
+                            paired_node: None,
+                            frozen: true,
+                        },
+                    );
+                }
+                proj_slot += 1;
+            }
+        }
+
+        // Standalone Fleet Command Bursts
         for (idx, cmd) in fit.command_bursts.iter().enumerate() {
             if !cmd.active || cmd.count == 0 {
                 continue;
@@ -360,6 +552,53 @@ impl DogmaEngine {
                     Some(NodeId::CommandBurst(idx)),
                 );
                 nodes.insert(cnid, cnode);
+            }
+        }
+
+        // Fleet Command Saved Fits (solved standalone so real Command Ship hull + Mindlink + skill bonuses apply)
+        let mut cmd_slot = fit.command_bursts.len();
+        for (src_fit, count) in command_source_fits {
+            if *count == 0 {
+                continue;
+            }
+            let Some(src_nodes) = self.solve_fit_nodes_standalone(src_fit) else {
+                continue;
+            };
+            for (midx, m) in src_fit.modules.iter().enumerate() {
+                if !m.state.is_active_or_higher() {
+                    continue;
+                }
+                let Some(src_node) = src_nodes.get(&NodeId::Module(midx)) else {
+                    continue;
+                };
+                let has_warfare_buff = [
+                    attrs::WARFARE_BUFF_1_ID,
+                    attrs::WARFARE_BUFF_2_ID,
+                    attrs::WARFARE_BUFF_3_ID,
+                    attrs::WARFARE_BUFF_4_ID,
+                ]
+                .iter()
+                .any(|&aid| src_node.attr(&self.sde, aid).round() as u32 > 0);
+                if !has_warfare_buff {
+                    continue;
+                }
+                let nid = NodeId::CommandBurst(cmd_slot);
+                nodes.insert(
+                    nid,
+                    ItemNode {
+                        id: nid,
+                        type_id: src_node.type_id,
+                        group_id: src_node.group_id,
+                        category_id: src_node.category_id,
+                        state: ModuleState::Active,
+                        base_attrs: src_node.attrs.clone(),
+                        attrs: src_node.attrs.clone(),
+                        required_skills: src_node.required_skills.clone(),
+                        paired_node: None,
+                        frozen: true,
+                    },
+                );
+                cmd_slot += 1;
             }
         }
 
@@ -434,6 +673,7 @@ impl DogmaEngine {
             base_attrs,
             required_skills,
             paired_node,
+            frozen: false,
         }
     }
 
@@ -474,6 +714,9 @@ impl DogmaEngine {
 
     fn collect_modifiers(&self, nodes: &HashMap<NodeId, ItemNode>) -> Vec<PendingModifier> {
         let mut pending = Vec::new();
+        // Command bursts do not stack in EVE Online: for each warfareBuffID, only the
+        // strongest magnitude (`abs(val)`) across all active command bursts/command fits applies.
+        let mut best_command_buffs: HashMap<u32, f64> = HashMap::new();
 
         for source in nodes.values() {
             if source.state == ModuleState::Offline {
@@ -624,8 +867,7 @@ impl DogmaEngine {
                 }
             }
 
-            // Fleet Command Bursts apply warfareBuff1..4 values (scaled by their loaded charge)
-            // onto our ship and modules (highest buff per ID wins in EVE; non-stackable).
+            // Collect strongest warfareBuff1..4 values across all active Command Bursts
             if matches!(source.id, NodeId::CommandBurst(_)) {
                 for (id_attr, val_attr) in [
                     (attrs::WARFARE_BUFF_1_ID, attrs::WARFARE_BUFF_1_VALUE),
@@ -638,116 +880,128 @@ impl DogmaEngine {
                     if buff_id == 0 || buff_val.abs() <= 1e-9 {
                         continue;
                     }
-                    let push_ship = |pending: &mut Vec<PendingModifier>, attr_id: u32, val: f64| {
-                        pending.push(PendingModifier {
-                            target: NodeId::Ship,
-                            modified_attr: attr_id,
-                            op: ModifierOp::PostPercent,
-                            value: val,
-                            stacking_exempt: true,
-                        });
-                    };
-                    match buff_id {
-                        10 => {
-                            // Shield Harmonizing (Shield Resists)
-                            for a in [
-                                attrs::SHIELD_EM_DAMAGE_RESONANCE,
-                                attrs::SHIELD_THERMAL_DAMAGE_RESONANCE,
-                                attrs::SHIELD_KINETIC_DAMAGE_RESONANCE,
-                                attrs::SHIELD_EXPLOSIVE_DAMAGE_RESONANCE,
-                            ] {
-                                push_ship(&mut pending, a, buff_val);
+                    best_command_buffs
+                        .entry(buff_id)
+                        .and_modify(|existing| {
+                            if buff_val.abs() > existing.abs() {
+                                *existing = buff_val;
                             }
-                        }
-                        11 => {
-                            // Active Shielding (Shield Booster duration & cap)
-                            for n in nodes.values().filter(|n| {
-                                matches!(n.id, NodeId::Module(_))
-                                    && n.attr(&self.sde, attrs::SHIELD_BONUS) > 0.0
-                            }) {
-                                pending.push(PendingModifier {
-                                    target: n.id,
-                                    modified_attr: attrs::DURATION,
-                                    op: ModifierOp::PostPercent,
-                                    value: buff_val,
-                                    stacking_exempt: true,
-                                });
-                                pending.push(PendingModifier {
-                                    target: n.id,
-                                    modified_attr: attrs::CAPACITOR_NEED,
-                                    op: ModifierOp::PostPercent,
-                                    value: buff_val,
-                                    stacking_exempt: true,
-                                });
-                            }
-                        }
-                        12 => push_ship(&mut pending, attrs::SHIELD_CAPACITY, buff_val), // Shield Extension
-                        13 => {
-                            // Armor Energizing (Armor Resists)
-                            for a in [
-                                attrs::ARMOR_EM_DAMAGE_RESONANCE,
-                                attrs::ARMOR_THERMAL_DAMAGE_RESONANCE,
-                                attrs::ARMOR_KINETIC_DAMAGE_RESONANCE,
-                                attrs::ARMOR_EXPLOSIVE_DAMAGE_RESONANCE,
-                            ] {
-                                push_ship(&mut pending, a, buff_val);
-                            }
-                        }
-                        14 => {
-                            // Rapid Repair (Armor Rep duration & cap)
-                            for n in nodes.values().filter(|n| {
-                                matches!(n.id, NodeId::Module(_))
-                                    && n.attr(&self.sde, attrs::ARMOR_DAMAGE_AMOUNT) > 0.0
-                            }) {
-                                pending.push(PendingModifier {
-                                    target: n.id,
-                                    modified_attr: attrs::DURATION,
-                                    op: ModifierOp::PostPercent,
-                                    value: buff_val,
-                                    stacking_exempt: true,
-                                });
-                                pending.push(PendingModifier {
-                                    target: n.id,
-                                    modified_attr: attrs::CAPACITOR_NEED,
-                                    op: ModifierOp::PostPercent,
-                                    value: buff_val,
-                                    stacking_exempt: true,
-                                });
-                            }
-                        }
-                        15 => push_ship(&mut pending, attrs::ARMOR_HP, buff_val), // Armor Reinforcement
-                        16 => push_ship(&mut pending, attrs::SCAN_RESOLUTION, buff_val), // Sensor Opt
-                        18 => {
-                            // Electronic Hardening (Sensor Strength)
-                            for a in [
-                                attrs::SCAN_RADAR_STRENGTH,
-                                attrs::SCAN_LADAR_STRENGTH,
-                                attrs::SCAN_MAGNETOMETRIC_STRENGTH,
-                                attrs::SCAN_GRAVIMETRIC_STRENGTH,
-                            ] {
-                                push_ship(&mut pending, a, buff_val);
-                            }
-                        }
-                        20 => push_ship(&mut pending, attrs::SIGNATURE_RADIUS, buff_val), // Evasive
-                        22 => {
-                            // Rapid Deployment (Propulsion Speed Factor)
-                            for n in nodes.values().filter(|n| {
-                                matches!(n.id, NodeId::Module(_)) && n.group_id == 46
-                            }) {
-                                pending.push(PendingModifier {
-                                    target: n.id,
-                                    modified_attr: attrs::SPEED_FACTOR,
-                                    op: ModifierOp::PostPercent,
-                                    value: buff_val,
-                                    stacking_exempt: true,
-                                });
-                            }
-                        }
-                        26 => push_ship(&mut pending, attrs::MAX_TARGET_RANGE, buff_val), // Sensor Opt Range
-                        60 => push_ship(&mut pending, attrs::AGILITY, buff_val),          // Evasive Agility
-                        _ => {}
+                        })
+                        .or_insert(buff_val);
+                }
+            }
+        }
+
+        // Apply deduplicated Fleet Command Bursts onto our ship and modules (non-stacking)
+        for (buff_id, buff_val) in best_command_buffs {
+            let push_ship = |pending: &mut Vec<PendingModifier>, attr_id: u32, val: f64| {
+                pending.push(PendingModifier {
+                    target: NodeId::Ship,
+                    modified_attr: attr_id,
+                    op: ModifierOp::PostPercent,
+                    value: val,
+                    stacking_exempt: true,
+                });
+            };
+            match buff_id {
+                10 => {
+                    // Shield Harmonizing (Shield Resists)
+                    for a in [
+                        attrs::SHIELD_EM_DAMAGE_RESONANCE,
+                        attrs::SHIELD_THERMAL_DAMAGE_RESONANCE,
+                        attrs::SHIELD_KINETIC_DAMAGE_RESONANCE,
+                        attrs::SHIELD_EXPLOSIVE_DAMAGE_RESONANCE,
+                    ] {
+                        push_ship(&mut pending, a, buff_val);
                     }
                 }
+                11 => {
+                    // Active Shielding (Shield Booster duration & cap)
+                    for n in nodes.values().filter(|n| {
+                        matches!(n.id, NodeId::Module(_))
+                            && n.attr(&self.sde, attrs::SHIELD_BONUS) > 0.0
+                    }) {
+                        pending.push(PendingModifier {
+                            target: n.id,
+                            modified_attr: attrs::DURATION,
+                            op: ModifierOp::PostPercent,
+                            value: buff_val,
+                            stacking_exempt: true,
+                        });
+                        pending.push(PendingModifier {
+                            target: n.id,
+                            modified_attr: attrs::CAPACITOR_NEED,
+                            op: ModifierOp::PostPercent,
+                            value: buff_val,
+                            stacking_exempt: true,
+                        });
+                    }
+                }
+                12 => push_ship(&mut pending, attrs::SHIELD_CAPACITY, buff_val), // Shield Extension
+                13 => {
+                    // Armor Energizing (Armor Resists)
+                    for a in [
+                        attrs::ARMOR_EM_DAMAGE_RESONANCE,
+                        attrs::ARMOR_THERMAL_DAMAGE_RESONANCE,
+                        attrs::ARMOR_KINETIC_DAMAGE_RESONANCE,
+                        attrs::ARMOR_EXPLOSIVE_DAMAGE_RESONANCE,
+                    ] {
+                        push_ship(&mut pending, a, buff_val);
+                    }
+                }
+                14 => {
+                    // Rapid Repair (Armor Rep duration & cap)
+                    for n in nodes.values().filter(|n| {
+                        matches!(n.id, NodeId::Module(_))
+                            && n.attr(&self.sde, attrs::ARMOR_DAMAGE_AMOUNT) > 0.0
+                    }) {
+                        pending.push(PendingModifier {
+                            target: n.id,
+                            modified_attr: attrs::DURATION,
+                            op: ModifierOp::PostPercent,
+                            value: buff_val,
+                            stacking_exempt: true,
+                        });
+                        pending.push(PendingModifier {
+                            target: n.id,
+                            modified_attr: attrs::CAPACITOR_NEED,
+                            op: ModifierOp::PostPercent,
+                            value: buff_val,
+                            stacking_exempt: true,
+                        });
+                    }
+                }
+                15 => push_ship(&mut pending, attrs::ARMOR_HP, buff_val), // Armor Reinforcement
+                16 => push_ship(&mut pending, attrs::SCAN_RESOLUTION, buff_val), // Sensor Opt
+                18 => {
+                    // Electronic Hardening (Sensor Strength)
+                    for a in [
+                        attrs::SCAN_RADAR_STRENGTH,
+                        attrs::SCAN_LADAR_STRENGTH,
+                        attrs::SCAN_MAGNETOMETRIC_STRENGTH,
+                        attrs::SCAN_GRAVIMETRIC_STRENGTH,
+                    ] {
+                        push_ship(&mut pending, a, buff_val);
+                    }
+                }
+                20 => push_ship(&mut pending, attrs::SIGNATURE_RADIUS, buff_val), // Evasive
+                22 => {
+                    // Rapid Deployment (Propulsion Speed Factor)
+                    for n in nodes.values().filter(|n| {
+                        matches!(n.id, NodeId::Module(_)) && n.group_id == 46
+                    }) {
+                        pending.push(PendingModifier {
+                            target: n.id,
+                            modified_attr: attrs::SPEED_FACTOR,
+                            op: ModifierOp::PostPercent,
+                            value: buff_val,
+                            stacking_exempt: true,
+                        });
+                    }
+                }
+                26 => push_ship(&mut pending, attrs::MAX_TARGET_RANGE, buff_val), // Sensor Opt Range
+                60 => push_ship(&mut pending, attrs::AGILITY, buff_val),          // Evasive Agility
+                _ => {}
             }
         }
 
@@ -771,11 +1025,13 @@ impl DogmaEngine {
                 | NodeId::CommandCharge(_)
         );
         if is_external {
-            // External projected/command sources only modify themselves/paired charge (Item/Other),
-            // or our ship/modules via ModifierDomain::Target (for Projected modules).
+            // External projected/command sources only modify themselves/paired charge (Item/Other)
+            // when not frozen, or our ship/modules via ModifierDomain::Target (for Projected modules).
             return match domain {
-                ModifierDomain::Item => vec![source.id],
-                ModifierDomain::Other => source.paired_node.into_iter().collect(),
+                ModifierDomain::Item if !source.frozen => vec![source.id],
+                ModifierDomain::Other if !source.frozen => {
+                    source.paired_node.into_iter().collect()
+                }
                 ModifierDomain::Target if matches!(source.id, NodeId::Projected(_, _)) => {
                     match func {
                         ModifierFunc::ItemModifier => vec![NodeId::Ship],
@@ -1577,44 +1833,49 @@ impl DogmaEngine {
             });
         }
 
-        // --- Projected Remote Reps & Energy Neutralizers ---
-        for (idx, proj) in fit.projected.iter().enumerate() {
-            if !proj.active || proj.count == 0 {
+        // --- Projected Remote Reps, Cap Transmitters & Energy Neutralizers ---
+        // Iterates over all active Projected nodes (both standalone modules and modules from saved fits)
+        for (nid, node) in nodes {
+            if !matches!(nid, NodeId::Projected(_, _)) || !node.state.is_active_or_higher() {
                 continue;
             }
-            let copies = (proj.count as usize).min(20);
-            for c in 0..copies {
-                let Some(node) = nodes.get(&NodeId::Projected(idx, c)) else {
-                    continue;
-                };
-                let dur_ms = node.attr(&self.sde, attrs::DURATION);
-                let spd_ms = node.attr(&self.sde, attrs::SPEED);
-                let cycle_s = if dur_ms > 0.0 {
-                    dur_ms / 1000.0
-                } else if spd_ms > 0.0 {
-                    spd_ms / 1000.0
-                } else {
-                    0.0
-                };
-                if cycle_s <= 0.0 {
-                    continue;
-                }
-                let sb = node.attr(&self.sde, attrs::SHIELD_BONUS);
-                if sb > 0.0 {
-                    shield_boost_hps += sb / cycle_s;
-                }
-                let ar = node.attr(&self.sde, attrs::ARMOR_DAMAGE_AMOUNT);
-                if ar > 0.0 {
-                    armor_repair_hps += ar / cycle_s;
-                }
-                let hr = node.attr(&self.sde, attrs::STRUCTURE_DAMAGE_AMOUNT);
-                if hr > 0.0 {
-                    hull_repair_hps += hr / cycle_s;
-                }
-                let neut = node.attr(&self.sde, attrs::ENERGY_NEUT_AMOUNT);
-                if neut > 0.0 {
+            let dur_ms = node.attr(&self.sde, attrs::DURATION);
+            let spd_ms = node.attr(&self.sde, attrs::SPEED);
+            let cycle_s = if dur_ms > 0.0 {
+                dur_ms / 1000.0
+            } else if spd_ms > 0.0 {
+                spd_ms / 1000.0
+            } else {
+                0.0
+            };
+            if cycle_s <= 0.0 {
+                continue;
+            }
+            let sb = node.attr(&self.sde, attrs::SHIELD_BONUS);
+            if sb > 0.0 {
+                shield_boost_hps += sb / cycle_s;
+            }
+            let ar = node.attr(&self.sde, attrs::ARMOR_DAMAGE_AMOUNT);
+            if ar > 0.0 {
+                armor_repair_hps += ar / cycle_s;
+            }
+            let hr = node.attr(&self.sde, attrs::STRUCTURE_DAMAGE_AMOUNT);
+            if hr > 0.0 {
+                hull_repair_hps += hr / cycle_s;
+            }
+            let neut = node.attr(&self.sde, attrs::ENERGY_NEUT_AMOUNT);
+            if neut > 0.0 {
+                cap_consumers.push(CapConsumer {
+                    cap_need: neut,
+                    cycle_time_s: cycle_s,
+                });
+            }
+            // Remote Capacitor Transmitter (group 67) transfers cap to target
+            if node.group_id == 67 {
+                let xfer = node.attr(&self.sde, attrs::POWER_TRANSFER_AMOUNT);
+                if xfer > 0.0 {
                     cap_consumers.push(CapConsumer {
-                        cap_need: neut,
+                        cap_need: -xfer,
                         cycle_time_s: cycle_s,
                     });
                 }

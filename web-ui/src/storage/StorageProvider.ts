@@ -23,6 +23,7 @@ export interface CloudSyncConfig {
 export interface AppSettings {
   activeSdeBuild?: number;
   activeFitId?: string;
+  openFitIds?: string[];
   esiClientId?: string;
   cloudSync?: CloudSyncConfig;
   savedSkillProfiles?: SkillProfile[];

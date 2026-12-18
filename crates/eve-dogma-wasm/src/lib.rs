@@ -583,6 +583,22 @@ impl WasmDogmaEngine {
         to_js(&stats)
     }
 
+    /// Calculate full `ShipStats` snapshot resolving `fit.projected_fits` and `fit.command_fits`
+    /// against `library_fits_js` (`FitState[]`) so real hull, skill, rig, and Mindlink bonuses apply.
+    pub fn calculate_fit_with_context(
+        &self,
+        fit_js: JsValue,
+        library_fits_js: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        let fit: FitState = from_js(fit_js)?;
+        let library_fits: Vec<FitState> = from_js(library_fits_js)?;
+        let (proj_fits, cmd_fits) = resolve_external_fits(&fit, &library_fits);
+        let stats = self
+            .engine
+            .calculate_with_external(&fit, &proj_fits, &cmd_fits);
+        to_js(&stats)
+    }
+
     /// Compare a fit evaluated against `self` (current SDE) vs `baseline` (comparison SDE).
     pub fn compare_fit_vs(
         &self,
@@ -592,6 +608,26 @@ impl WasmDogmaEngine {
         let fit: FitState = from_js(fit_js)?;
         let base_stats = baseline.engine.calculate(&fit);
         let curr_stats = self.engine.calculate(&fit);
+        let delta = StatsDelta::compute(&base_stats, &curr_stats);
+        to_js(&delta)
+    }
+
+    /// Compare a fit (including its linked Projected and Command saved fits) across two SDE builds.
+    pub fn compare_fit_vs_with_context(
+        &self,
+        baseline: &WasmDogmaEngine,
+        fit_js: JsValue,
+        library_fits_js: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        let fit: FitState = from_js(fit_js)?;
+        let library_fits: Vec<FitState> = from_js(library_fits_js)?;
+        let (proj_fits, cmd_fits) = resolve_external_fits(&fit, &library_fits);
+        let base_stats = baseline
+            .engine
+            .calculate_with_external(&fit, &proj_fits, &cmd_fits);
+        let curr_stats = self
+            .engine
+            .calculate_with_external(&fit, &proj_fits, &cmd_fits);
         let delta = StatsDelta::compute(&base_stats, &curr_stats);
         to_js(&delta)
     }
@@ -719,6 +755,32 @@ impl WasmDogmaEngine {
             calibration: sde.base_attr(type_id, attrs::UPGRADE_COST).unwrap_or(0.0),
         }
     }
+}
+
+fn resolve_external_fits(
+    fit: &FitState,
+    library_fits: &[FitState],
+) -> (Vec<(FitState, u32)>, Vec<(FitState, u32)>) {
+    let by_id: HashMap<&str, &FitState> = library_fits
+        .iter()
+        .map(|f| (f.id.as_str(), f))
+        .collect();
+
+    let proj: Vec<(FitState, u32)> = fit
+        .projected_fits
+        .iter()
+        .filter(|r| r.active && r.count > 0 && r.fit_id != fit.id)
+        .filter_map(|r| by_id.get(r.fit_id.as_str()).map(|f| ((*f).clone(), r.count)))
+        .collect();
+
+    let cmd: Vec<(FitState, u32)> = fit
+        .command_fits
+        .iter()
+        .filter(|r| r.active && r.count > 0 && r.fit_id != fit.id)
+        .filter_map(|r| by_id.get(r.fit_id.as_str()).map(|f| ((*f).clone(), r.count)))
+        .collect();
+
+    (proj, cmd)
 }
 
 fn from_js<T: serde::de::DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
