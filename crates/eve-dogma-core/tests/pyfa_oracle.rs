@@ -503,6 +503,69 @@ fn verify_misc_column_units_webs_points_scrams_and_hic_scripts() {
     add_charge(&mut sde, 29003, "Focused Warp Disruption Script");
     add_charge(&mut sde, 45010, "Focused Warp Scrambling Script");
 
+    // Add a Heavy Missile Launcher II + Scourge Fury Heavy Missile for launcher Misc checks
+    sde.numeric.types.insert(
+        2410,
+        TypeRecord {
+            type_id: 2410,
+            group_id: groups::MISSILE_LAUNCHER_HEAVY,
+            category_id: categories::MODULE,
+            market_group_id: None,
+            mass: 0.0,
+            volume: 10.0,
+            capacity: 0.0,
+            radius: 0.0,
+            meta_group_id: Some(2),
+            variation_parent_type_id: None,
+            published: true,
+        },
+    );
+    sde.strings
+        .type_names
+        .insert(2410, "Heavy Missile Launcher II".to_string());
+    sde.numeric.type_dogma.insert(
+        2410,
+        TypeDogma {
+            attributes: vec![(attrs::SPEED, 7500.0)],
+            effects: vec![
+                (effects::HI_POWER, false),
+                (effects::ONLINE, false),
+                (effects::LAUNCHER_FITTED, false),
+            ],
+        },
+    );
+    sde.numeric.types.insert(
+        2629,
+        TypeRecord {
+            type_id: 2629,
+            group_id: 655,
+            category_id: categories::CHARGE,
+            market_group_id: None,
+            mass: 0.0,
+            volume: 0.03,
+            capacity: 0.0,
+            radius: 0.0,
+            meta_group_id: Some(2),
+            variation_parent_type_id: None,
+            published: true,
+        },
+    );
+    sde.strings
+        .type_names
+        .insert(2629, "Scourge Fury Heavy Missile".to_string());
+    sde.numeric.type_dogma.insert(
+        2629,
+        TypeDogma {
+            attributes: vec![
+                (attrs::AOE_CLOUD_SIZE, 241.0),
+                (attrs::MAX_VELOCITY, 4300.0),
+                (attrs::AOE_VELOCITY, 71.0),
+                (attrs::EXPLOSION_DELAY, 4875.0),
+            ],
+            effects: Vec::new(),
+        },
+    );
+
     let engine = DogmaEngine::new(sde);
     let mk = |tid: u32, slot: SlotType, cid: Option<u32>| FittedModule {
         type_id: tid,
@@ -524,6 +587,8 @@ fn verify_misc_column_units_webs_points_scrams_and_hic_scripts() {
         mk(4248, SlotType::Mid, Some(29003)),  // 4: HIC WDFG + Focused Point
         mk(4248, SlotType::Mid, Some(45010)),  // 5: HIC WDFG + Focused Scram
         mk(519, SlotType::Low, None),          // 6: Gyrostabilizer II
+        mk(2410, SlotType::High, Some(2629)),  // 7: HML II + Scourge Fury Heavy Missile
+        mk(2410, SlotType::High, None),        // 8: HML II (unloaded)
     ];
 
     let stats = engine.calculate(&fit);
@@ -536,6 +601,8 @@ fn verify_misc_column_units_webs_points_scrams_and_hic_scripts() {
     assert_eq!(stats.module_stats[5].misc_info, "⊗ ∞ scram");
     assert_ne!(stats.module_stats[4].misc_info, stats.module_stats[5].misc_info);
     assert!(stats.module_stats[6].misc_info.ends_with("% DPS"));
+    assert_eq!(stats.module_stats[7].misc_info, "241m · 4.3k m/s");
+    assert_eq!(stats.module_stats[8].misc_info, "");
 }
 
 #[test]

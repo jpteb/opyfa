@@ -1940,6 +1940,32 @@ impl DogmaEngine {
                     format!("{:.3} rad/s", tracking)
                 };
                 (trk, "Turret tracking speed (rad/s)".to_string())
+            } else if is_launcher {
+                if let Some(cn) = charge_node {
+                    let exp_rad = cn.attr(&self.sde, attrs::AOE_CLOUD_SIZE);
+                    let m_vel = cn.attr(&self.sde, attrs::MAX_VELOCITY);
+                    let exp_vel = cn.attr(&self.sde, attrs::AOE_VELOCITY);
+                    if exp_rad > 0.0 && m_vel > 0.0 {
+                        let rad_txt = fmt_compact(exp_rad);
+                        let vel_txt = fmt_compact(m_vel);
+                        let tip = if exp_vel > 0.0 {
+                            format!(
+                                "Explosion Radius: {:.1} m · Missile Speed: {:.0} m/s · Explosion Velocity: {:.1} m/s",
+                                exp_rad, m_vel, exp_vel
+                            )
+                        } else {
+                            format!(
+                                "Explosion Radius: {:.1} m · Missile Speed: {:.0} m/s",
+                                exp_rad, m_vel
+                            )
+                        };
+                        (format!("{}m · {} m/s", rad_txt, vel_txt), tip)
+                    } else {
+                        (String::new(), String::new())
+                    }
+                } else {
+                    (String::new(), String::new())
+                }
             } else if is_web && speed_factor < 0.0 {
                 let label = if node.group_id == groups::STASIS_GRAPPLER {
                     "Target max velocity reduction at optimal (Stasis Grappler)"

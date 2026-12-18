@@ -1263,7 +1263,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
               <th className="col-range" title="Optimal + Falloff Range">Range</th>
               <th
                 className="col-misc"
-                title="Tracking (rad/s) / Web Slow (% vel) / Point & Scram Strength / RAH Resists / Rep (HP/s) / Neut (GJ/s) / Cap Booster / DPS Bonus"
+                title="Tracking (rad/s) / Missile Explosion Radius & Speed / Web Slow (% vel) / Point & Scram Strength / RAH Resists / Rep (HP/s) / Neut (GJ/s) / Cap Booster / DPS Bonus"
               >
                 Misc
               </th>

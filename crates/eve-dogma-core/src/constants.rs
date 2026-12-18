@@ -156,6 +156,8 @@ pub mod attrs {
     pub const TRACKING_SPEED: u32 = 160;
     pub const SPEED_MULTIPLIER: u32 = 204; // Weapon ROF multiplier on BCS/Gyrostab/MagStab/Heat Sink
     pub const EXPLOSION_DELAY: u32 = 281; // Missile flight time in ms
+    pub const AOE_VELOCITY: u32 = 653; // Missile explosion velocity in m/s
+    pub const AOE_CLOUD_SIZE: u32 = 654; // Missile explosion radius in m
     pub const FALLOFF_MULTIPLIER: u32 = 517;
     pub const FALLOFF_EFFECTIVENESS: u32 = 2044; // EWAR/Neut/Remote Rep falloff in m
     pub const CHARGE_SIZE: u32 = 128;
