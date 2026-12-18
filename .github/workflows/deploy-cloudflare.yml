@@ -1,0 +1,110 @@
+name: Deploy to Cloudflare Pages
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Daily check at 12:00 UTC (shortly after EVE Tranquility downtime / SDE releases)
+    - cron: '0 12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-bindgen-cli
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.130
+
+      - name: Build WASM bindings
+        run: |
+          cargo build --release --target wasm32-unknown-unknown -p eve-dogma-wasm
+          wasm-bindgen target/wasm32-unknown-unknown/release/eve_dogma_wasm.wasm \
+            --target web \
+            --out-dir web-ui/src/wasm-pkg
+
+      - name: Fetch & compile latest 5 CCP Tranquility SDE builds + Fuzzwork catalog
+        env:
+          CUSTOM_DOMAIN: ${{ vars.CLOUDFLARE_CUSTOM_DOMAIN || 'opyfa.gosuo.de' }}
+        run: |
+          MAX_SDE_BUILDS=5 \
+          EXISTING_SDE_BASE_URL="https://${CUSTOM_DOMAIN}/sde" \
+            bash ./scripts/fetch-sde.sh web-ui/public/sde
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web-ui/pnpm-lock.yaml
+
+      - name: Build web-ui for Cloudflare Pages
+        working-directory: web-ui
+        env:
+          VITE_BASE_PATH: '/'
+          VITE_EVE_CLIENT_ID: ${{ vars.VITE_EVE_CLIENT_ID }}
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Apply D1 schema and deploy to Cloudflare Pages
+        working-directory: web-ui
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ vars.CLOUDFLARE_D1_DATABASE_ID || secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT || 'opyfa' }}
+          VITE_EVE_CLIENT_ID: ${{ vars.VITE_EVE_CLIENT_ID }}
+        run: |
+          if [[ -z "${CLOUDFLARE_API_TOKEN}" || -z "${CLOUDFLARE_ACCOUNT_ID}" ]]; then
+            echo "::warning::Skipping Cloudflare Pages deploy: CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is not set yet."
+            exit 0
+          fi
+
+          if [[ -z "${CLOUDFLARE_D1_DATABASE_ID}" ]]; then
+            echo "::error::CLOUDFLARE_D1_DATABASE_ID variable/secret is required to bind the D1 database."
+            exit 1
+          fi
+
+          # Inject real D1 database_id (and optional EVE_CLIENT_ID Pages var) into wrangler.toml
+          python3 - <<'PY'
+          import os, pathlib
+
+          p = pathlib.Path("wrangler.toml")
+          text = p.read_text(encoding="utf-8")
+          db_id = os.environ["CLOUDFLARE_D1_DATABASE_ID"].strip()
+          project = os.environ["CLOUDFLARE_PAGES_PROJECT"].strip()
+          client_id = os.environ.get("VITE_EVE_CLIENT_ID", "").strip()
+
+          text = text.replace('name = "opyfa"', f'name = "{project}"', 1)
+          text = text.replace("00000000-0000-0000-0000-000000000000", db_id)
+          if client_id:
+              text += f'\n[vars]\nEVE_CLIENT_ID = "{client_id}"\n'
+          p.write_text(text, encoding="utf-8")
+          PY
+
+          # Apply idempotent D1 schema migration
+          npx --yes wrangler@latest d1 execute opyfa-sync --remote --yes --file=d1/schema.sql
+
+          # Deploy static assets (dist/) + Pages Functions (functions/)
+          npx --yes wrangler@latest pages deploy dist \
+            --project-name="${CLOUDFLARE_PAGES_PROJECT}" \
+            --branch=main \
+            --commit-dirty=true

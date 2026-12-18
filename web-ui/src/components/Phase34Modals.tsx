@@ -616,8 +616,7 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
 
 interface LocalEsiModalProps {
   session: EveSsoSession | null;
-  savedClientId: string;
-  onSaveClientId: (clientId: string) => void;
+  eveClientId: string;
   onSyncSkills: () => Promise<void>;
   onSyncImplants: () => Promise<void>;
   onImportFittings: () => Promise<void>;
@@ -627,19 +626,18 @@ interface LocalEsiModalProps {
 
 export const LocalEsiModal: React.FC<LocalEsiModalProps> = ({
   session,
-  savedClientId,
-  onSaveClientId,
+  eveClientId,
   onSyncSkills,
   onSyncImplants,
   onImportFittings,
   onDisconnect,
   onClose,
 }) => {
-  const [clientId, setClientId] = useState(savedClientId);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const callbackUrl = `${window.location.origin}${window.location.pathname}`;
+  const isConfigured = eveClientId.trim().length > 0;
 
   const runAction = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -662,7 +660,7 @@ export const LocalEsiModal: React.FC<LocalEsiModalProps> = ({
         aria-label="Local EVE ESI Integration"
       >
         <div className="modal-header">
-          <h3>Local EVE ESI (OAuth 2.0 PKCE)</h3>
+          <h3>EVE Online ESI (OAuth 2.0 PKCE)</h3>
           <button type="button" className="icon-btn" onClick={onClose}>
             ×
           </button>
@@ -724,26 +722,19 @@ export const LocalEsiModal: React.FC<LocalEsiModalProps> = ({
           </div>
         ) : (
           <div className="form-stack">
-            <label className="field-label">
-              <span>EVE Developer App Client ID (no secret required — PKCE)</span>
-              <input
-                id="esi-client-id-input"
-                className="dense-input mono"
-                value={clientId}
-                onChange={(e) => {
-                  setClientId(e.target.value);
-                  onSaveClientId(e.target.value);
-                }}
-                placeholder="Paste Client ID from developers.eveonline.com"
-              />
-            </label>
-            <div className="field-label">
-              <span>Callback URL to register in EVE Developers Portal</span>
-              <input className="dense-input mono" readOnly value={callbackUrl} onFocus={(e) => e.target.select()} />
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              Sign in with your EVE Online character to import skills, active implants, and in-game
+              fittings directly into your browser.
             </div>
             <div className="muted" style={{ fontSize: 11 }}>
               Scopes requested: <code>{GAMEPLAY_ESI_SCOPES.join(', ')}</code>
             </div>
+            {!isConfigured && (
+              <div className="modal-error">
+                EVE SSO is not configured for this build (<code>VITE_EVE_CLIENT_ID</code> is not
+                set).
+              </div>
+            )}
             <div className="modal-actions">
               <button type="button" className="tb-btn" onClick={onClose}>
                 Cancel
@@ -752,18 +743,18 @@ export const LocalEsiModal: React.FC<LocalEsiModalProps> = ({
                 id="btn-esi-pkce-login"
                 type="button"
                 className="tb-btn tb-btn-accent"
-                disabled={!clientId.trim()}
+                disabled={!isConfigured || busy !== null}
                 onClick={() =>
                   runAction('login', () =>
                     beginEvePkceLogin({
                       purpose: 'gameplay_esi',
-                      clientId,
+                      clientId: eveClientId,
                       redirectUri: callbackUrl,
                     }),
                   )
                 }
               >
-                Sign In with EVE SSO (PKCE)
+                Sign In with EVE Online
               </button>
             </div>
           </div>
@@ -782,7 +773,7 @@ export const LocalEsiModal: React.FC<LocalEsiModalProps> = ({
 interface CloudSyncModalProps {
   config: CloudSyncConfig;
   identitySession: EveSsoSession | null;
-  onUpdateConfig: (next: CloudSyncConfig) => void;
+  eveClientId: string;
   onPull: () => Promise<void>;
   onPush: (force: boolean) => Promise<void>;
   onDisconnect: () => Promise<void>;
@@ -792,18 +783,17 @@ interface CloudSyncModalProps {
 export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   config,
   identitySession,
-  onUpdateConfig,
+  eveClientId,
   onPull,
   onPush,
   onDisconnect,
   onClose,
 }) => {
-  const [endpoint, setEndpoint] = useState(config.endpoint || 'http://localhost:8787');
-  const [clientId, setClientId] = useState(config.clientId || '');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const callbackUrl = `${window.location.origin}${window.location.pathname}`;
+  const isConfigured = eveClientId.trim().length > 0;
 
   const runAction = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -826,7 +816,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
         aria-label="Opt-In Cloud Sync Settings"
       >
         <div className="modal-header">
-          <h3>Opt-In Cloud Sync (Minimal EVE SSO)</h3>
+          <h3>Opt-In Cloud Sync</h3>
           <button type="button" className="icon-btn" onClick={onClose}>
             ×
           </button>
@@ -841,20 +831,6 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
         </div>
 
         <div className="form-stack">
-          <label className="field-label">
-            <span>Sync API Endpoint (opyfa-sync-server)</span>
-            <input
-              id="cloud-endpoint-input"
-              className="dense-input mono"
-              value={endpoint}
-              onChange={(e) => {
-                setEndpoint(e.target.value);
-                onUpdateConfig({ ...config, endpoint: e.target.value });
-              }}
-              placeholder="https://sync.your-domain.example"
-            />
-          </label>
-
           {identitySession ? (
             <div className="esi-connected-box">
               <div className="kv-row">
@@ -914,19 +890,15 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
             </div>
           ) : (
             <>
-              <label className="field-label">
-                <span>EVE SSO Client ID (<code>publicData</code> scope only)</span>
-                <input
-                  id="cloud-client-id-input"
-                  className="dense-input mono"
-                  value={clientId}
-                  onChange={(e) => {
-                    setClientId(e.target.value);
-                    onUpdateConfig({ ...config, clientId: e.target.value });
-                  }}
-                  placeholder="EVE SSO Client ID"
-                />
-              </label>
+              <div className="muted" style={{ fontSize: 11.5 }}>
+                Sync your saved fits and folders across browsers using your EVE character identity.
+              </div>
+              {!isConfigured && (
+                <div className="modal-error">
+                  Cloud Sync login is not configured for this build (<code>VITE_EVE_CLIENT_ID</code>{' '}
+                  is not set).
+                </div>
+              )}
               <div className="modal-actions">
                 <button type="button" className="tb-btn" onClick={onClose}>
                   Stay Local-Only
@@ -935,20 +907,19 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   id="btn-cloud-sso-login"
                   type="button"
                   className="tb-btn tb-btn-accent"
-                  disabled={!clientId.trim() || !endpoint.trim()}
-                  onClick={() => {
-                    onUpdateConfig({ ...config, endpoint, clientId, enabled: true });
+                  disabled={!isConfigured || busy !== null}
+                  onClick={() =>
                     runAction('cloud-login', () =>
                       beginEvePkceLogin({
                         purpose: 'cloud_sync',
-                        clientId,
+                        clientId: eveClientId,
                         redirectUri: callbackUrl,
                         scopes: CLOUD_SYNC_SCOPES,
                       }),
-                    );
-                  }}
+                    )
+                  }
                 >
-                  Opt In via EVE SSO (publicData)
+                  Enable Cloud Sync via EVE Online
                 </button>
               </div>
             </>

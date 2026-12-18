@@ -15,6 +15,7 @@ import {
 } from './components/Phase34Modals';
 import { RightPane } from './components/RightPane';
 import { TopToolbar } from './components/TopToolbar';
+import { EVE_CLIENT_ID, SYNC_API_BASE_URL } from './config';
 import { createStarterFits } from './data/starterFits';
 import {
   downloadAndCompileFuzzworkSde,
@@ -115,13 +116,12 @@ export function App() {
 
   // Phase 3 (Local ESI) & Phase 4 (Opt-In Cloud Sync)
   const [esiSession, setEsiSession] = useState<EveSsoSession | null>(null);
-  const [esiClientId, setEsiClientId] = useState<string>('');
   const [savedSkillProfiles, setSavedSkillProfiles] = useState<SkillProfile[]>([]);
   const [cloudSession, setCloudSession] = useState<EveSsoSession | null>(null);
   const [cloudConfig, setCloudConfig] = useState<CloudSyncConfig>({
     enabled: false,
-    endpoint: 'http://localhost:8787',
-    clientId: '',
+    endpoint: SYNC_API_BASE_URL,
+    clientId: EVE_CLIENT_ID,
     lastRevision: 0,
   });
 
@@ -250,9 +250,14 @@ export function App() {
         setCloudSession(
           callbackSession?.purpose === 'cloud_sync' ? callbackSession : storedCloud,
         );
-        if (settings.esiClientId) setEsiClientId(settings.esiClientId);
         if (settings.savedSkillProfiles) setSavedSkillProfiles(settings.savedSkillProfiles);
-        if (settings.cloudSync) setCloudConfig(settings.cloudSync);
+        if (settings.cloudSync) {
+          setCloudConfig({
+            ...settings.cloudSync,
+            endpoint: SYNC_API_BASE_URL,
+            clientId: EVE_CLIENT_ID,
+          });
+        }
 
         if (callbackSession) {
           showToast(
@@ -411,7 +416,6 @@ export function App() {
         activeSdeBuild: activeBuild,
         activeFitId: activeFitId ?? undefined,
         openFitIds,
-        esiClientId,
         cloudSync: cloudConfig,
         savedSkillProfiles,
         customSdeEntries,
@@ -421,7 +425,6 @@ export function App() {
     activeBuild,
     activeFitId,
     openFitIds,
-    esiClientId,
     cloudConfig,
     savedSkillProfiles,
     customSdeEntries,
@@ -807,7 +810,7 @@ export function App() {
       setCloudSession(fresh);
       await defaultStorageProvider.saveCloudIdentitySession(fresh);
     }
-    return new CloudStorageProvider(cloudConfig.endpoint, fresh, cloudConfig.lastRevision);
+    return new CloudStorageProvider(SYNC_API_BASE_URL, fresh, cloudConfig.lastRevision);
   }, [cloudSession, cloudConfig]);
 
   const handleCloudPull = useCallback(async () => {
@@ -2553,8 +2556,7 @@ export function App() {
       {showLocalEsiModal && (
         <LocalEsiModal
           session={esiSession}
-          savedClientId={esiClientId}
-          onSaveClientId={setEsiClientId}
+          eveClientId={EVE_CLIENT_ID}
           onSyncSkills={handleEsiSyncSkills}
           onSyncImplants={handleEsiSyncImplants}
           onImportFittings={handleEsiImportFittings}
@@ -2583,7 +2585,7 @@ export function App() {
         <CloudSyncModal
           config={cloudConfig}
           identitySession={cloudSession}
-          onUpdateConfig={setCloudConfig}
+          eveClientId={EVE_CLIENT_ID}
           onPull={handleCloudPull}
           onPush={handleCloudPush}
           onDisconnect={handleCloudDisconnect}
