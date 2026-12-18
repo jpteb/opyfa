@@ -85,14 +85,27 @@ export interface SdeManifest {
   builds: SdeManifestEntry[];
 }
 
+export interface MarketGroupNode {
+  id: number;
+  parent_id: number | null;
+  name: string;
+  has_types: boolean;
+  direct_item_count: number;
+  total_item_count: number;
+}
+
 export interface ItemSummary {
   type_id: number;
   name: string;
   group_id: number;
   group_name: string;
   category_id: number;
+  market_group_id: number | null;
   slot: SlotType | null;
   meta_level: number;
+  meta_group_id: number | null;
+  meta_group_name: string;
+  variation_count: number;
   is_active: boolean;
   is_overheatable: boolean;
   cpu: number;

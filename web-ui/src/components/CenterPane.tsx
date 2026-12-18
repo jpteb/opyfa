@@ -18,7 +18,9 @@ interface CenterPaneProps {
   onChangeModuleCharge: (idx: number, chargeId: number | null) => void;
   onChangeSpoolFactor: (idx: number, factor: number) => void;
   onSwapModuleVariant: (idx: number, newTypeId: number) => void;
+  onDuplicateModule: (idx: number) => void;
   onRemoveModule: (idx: number) => void;
+  onBrowseSlotInMarket: (slot: SlotType) => void;
   onOpenMutateModal: (idx: number) => void;
   onUpdateDroneActive: (idx: number, delta: number) => void;
   onRemoveDrone: (idx: number) => void;
@@ -53,6 +55,25 @@ function stateBadge(state: ModuleState): { label: string; cls: string } {
   }
 }
 
+function metaBadgeClass(metaGroup: string): string {
+  switch (metaGroup) {
+    case 'T2':
+      return 'meta-t2';
+    case 'Faction':
+      return 'meta-faction';
+    case 'Deadspace':
+      return 'meta-deadspace';
+    case 'Officer':
+      return 'meta-officer';
+    case 'Storyline':
+      return 'meta-storyline';
+    case 'T3':
+      return 'meta-t3';
+    default:
+      return 'meta-t1';
+  }
+}
+
 export const CenterPane: React.FC<CenterPaneProps> = ({
   fit,
   stats,
@@ -63,7 +84,9 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
   onChangeModuleCharge,
   onChangeSpoolFactor,
   onSwapModuleVariant,
+  onDuplicateModule,
   onRemoveModule,
+  onBrowseSlotInMarket,
   onOpenMutateModal,
   onUpdateDroneActive,
   onRemoveDrone,
@@ -76,11 +99,11 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
   getMetaVariants,
   getCompatibleCharges,
 }) => {
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-    moduleIndex: number;
-  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<
+    | { kind: 'module'; x: number; y: number; moduleIndex: number }
+    | { kind: 'empty'; x: number; y: number; slot: SlotType }
+    | null
+  >(null);
   const [mobileSheetIndex, setMobileSheetIndex] = useState<number | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -146,27 +169,47 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
           </div>
         </div>
 
-        {variants.length > 1 && (
-          <div className="ctx-section">
-            <span className="ctx-label">Swap Meta Variant</span>
-            {variants.map((v) => (
-              <button
-                key={v.type_id}
-                type="button"
-                className={`ctx-item ${v.type_id === mod.type_id ? 'current' : ''}`}
-                onClick={() => {
-                  onSwapModuleVariant(modIndex, v.type_id);
-                  closeFn();
-                }}
-              >
-                <span>{v.name}</span>
-                <span className="mono muted">M{v.meta_level}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="ctx-section">
+          <span className="ctx-label">
+            Variations ({variants.length})
+          </span>
+          {variants.length > 1 ? (
+            <div className="ctx-variants-list">
+              {variants.map((v) => (
+                <button
+                  key={v.type_id}
+                  type="button"
+                  className={`ctx-item ${v.type_id === mod.type_id ? 'current' : ''}`}
+                  onClick={() => {
+                    onSwapModuleVariant(modIndex, v.type_id);
+                    closeFn();
+                  }}
+                >
+                  <span className="ctx-variant-name">{v.name}</span>
+                  <span className={`meta-chip ${metaBadgeClass(v.meta_group_name)}`}>
+                    {v.meta_group_name === 'T1' && v.meta_level > 0
+                      ? `M${v.meta_level}`
+                      : v.meta_group_name}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="ctx-empty muted">No alternate variations in active SDE</div>
+          )}
+        </div>
 
         <div className="ctx-section">
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              onDuplicateModule(modIndex);
+              closeFn();
+            }}
+          >
+            <span>Duplicate Module</span>
+          </button>
           <button
             type="button"
             className="ctx-item"
@@ -175,7 +218,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
               closeFn();
             }}
           >
-            <span>Abyssal Mutaplasmid Overrides...</span>
+            <span>Abyssal Mutaplasmid Sliders...</span>
           </button>
           <button
             type="button"
@@ -253,7 +296,6 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                 if (mod.slot === slot) rackMods.push({ mod, idx });
               });
 
-              // Hide Subsystem rack on non-T3C hulls with 0 subsystems
               if (slot === 'Subsystem' && totalSlots === 0 && rackMods.length === 0) {
                 return null;
               }
@@ -285,7 +327,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                     const hasMutations =
                       mod.mutaplasmid_overrides &&
                       Object.keys(mod.mutaplasmid_overrides).length > 0;
-                    const isSpoolWeapon = mod.type_id === 47281;
+                    const isSpoolWeapon = info?.group_id === 1986;
 
                     return (
                       <tr
@@ -296,8 +338,9 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                           e.preventDefault();
                           onSelectModule(idx);
                           setContextMenu({
-                            x: Math.min(e.clientX, window.innerWidth - 240),
-                            y: Math.min(e.clientY, window.innerHeight - 260),
+                            kind: 'module',
+                            x: Math.min(e.clientX, window.innerWidth - 290),
+                            y: Math.min(e.clientY, window.innerHeight - 380),
                             moduleIndex: idx,
                           });
                         }}
@@ -320,8 +363,18 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                           <div className="mod-name-cell">
                             <span className="mod-title">
                               {info ? info.name : `Missing Type #${mod.type_id}`}
+                              {info && info.meta_group_name !== 'T1' && (
+                                <span
+                                  className={`meta-chip ${metaBadgeClass(info.meta_group_name)}`}
+                                >
+                                  {info.meta_group_name}
+                                </span>
+                              )}
                               {hasMutations && (
-                                <span className="abyssal-tag" title="Abyssal Mutaplasmid overrides active">
+                                <span
+                                  className="abyssal-tag"
+                                  title="Abyssal Mutaplasmid overrides active"
+                                >
                                   ABYSS
                                 </span>
                               )}
@@ -386,7 +439,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                           <button
                             type="button"
                             className="icon-btn"
-                            title="Module options (swap meta / mutate / state)"
+                            title="Module options (variations / mutate / state)"
                             onClick={(e) => {
                               e.stopPropagation();
                               setMobileSheetIndex(idx);
@@ -411,7 +464,19 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                   })}
 
                   {Array.from({ length: emptyCount }).map((_, i) => (
-                    <tr key={`${slot}-empty-${i}`} className="empty-slot-row">
+                    <tr
+                      key={`${slot}-empty-${i}`}
+                      className="empty-slot-row"
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setContextMenu({
+                          kind: 'empty',
+                          x: Math.min(e.clientX, window.innerWidth - 240),
+                          y: Math.min(e.clientY, window.innerHeight - 100),
+                          slot,
+                        });
+                      }}
+                    >
                       <td className="col-state">
                         <span className="empty-dash">—</span>
                       </td>
@@ -490,7 +555,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                   <td colSpan={6}>
                     <div className="rack-header-inner">
                       <span className="slot-dot slot-implant">AUG</span>
-                      <span className="rack-title">Implants & Boosters</span>
+                      <span className="rack-title">Implants &amp; Boosters</span>
                     </div>
                   </td>
                 </tr>
@@ -557,7 +622,9 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
       </div>
 
       <div className="center-footer-hints muted">
-        <span>Click state to cycle · Shift+Click overheat · Right-click swap meta / mutate · Del remove · Ctrl+C/V EFT</span>
+        <span>
+          Click state to cycle · Shift+Click overheat · Right-click slot for Variations / Mutate / Duplicate · Del remove · Ctrl+C/V EFT
+        </span>
       </div>
 
       {/* Desktop right-click context menu */}
@@ -567,7 +634,23 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
-          {renderContextContent(contextMenu.moduleIndex, () => setContextMenu(null))}
+          {contextMenu.kind === 'module' ? (
+            renderContextContent(contextMenu.moduleIndex, () => setContextMenu(null))
+          ) : (
+            <div className="ctx-section">
+              <div className="ctx-header">Empty {contextMenu.slot} Slot</div>
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  onBrowseSlotInMarket(contextMenu.slot);
+                  setContextMenu(null);
+                }}
+              >
+                <span>Browse {contextMenu.slot} Modules in Market →</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 

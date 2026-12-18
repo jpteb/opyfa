@@ -9,6 +9,7 @@ use eve_fit_formats::{
     import_library_zip, parse_dna, parse_eft, FitLibrary,
 };
 use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
 use wasm_bindgen::prelude::*;
 
 #[derive(Serialize)]
@@ -18,6 +19,17 @@ struct SdeMetadataJs {
     release_date: String,
     type_count: usize,
     ship_count: usize,
+    market_group_count: usize,
+}
+
+#[derive(Serialize)]
+struct MarketGroupNodeJs {
+    id: u32,
+    parent_id: Option<u32>,
+    name: String,
+    has_types: bool,
+    direct_item_count: usize,
+    total_item_count: usize,
 }
 
 #[derive(Serialize)]
@@ -27,8 +39,12 @@ struct ItemSummaryJs {
     group_id: u32,
     group_name: String,
     category_id: u32,
+    market_group_id: Option<u32>,
     slot: Option<SlotType>,
     meta_level: f64,
+    meta_group_id: Option<u32>,
+    meta_group_name: &'static str,
+    variation_count: usize,
     is_active: bool,
     is_overheatable: bool,
     cpu: f64,
@@ -47,6 +63,10 @@ struct EftParseResponseJs {
 #[wasm_bindgen]
 pub struct WasmDogmaEngine {
     engine: DogmaEngine,
+    /// Precomputed `variation_parent_id -> count of published variants` for O(1) lookup.
+    variation_counts: HashMap<u32, usize>,
+    /// Precomputed `market_group_id -> sorted list of published item type_ids`.
+    market_group_items: HashMap<u32, Vec<u32>>,
 }
 
 #[wasm_bindgen]
@@ -56,8 +76,43 @@ impl WasmDogmaEngine {
     pub fn from_zstd_bytes(bytes: &[u8]) -> Result<WasmDogmaEngine, JsValue> {
         let sde = SdeBundle::from_zstd_bytes(bytes)
             .map_err(|e| JsValue::from_str(&format!("SDE load error: {e}")))?;
+
+        let mut variation_counts: HashMap<u32, usize> = HashMap::new();
+        let mut market_group_items: HashMap<u32, Vec<u32>> = HashMap::new();
+
+        for t in sde.numeric.types.values() {
+            if !t.published {
+                continue;
+            }
+            let parent = t.variation_parent_type_id.unwrap_or(t.type_id);
+            *variation_counts.entry(parent).or_default() += 1;
+
+            if t.category_id != categories::SKILL {
+                if let Some(mg) = t.market_group_id {
+                    market_group_items.entry(mg).or_default().push(t.type_id);
+                }
+            }
+        }
+
+        // Sort each market group's items in Pyfa order: meta group rank -> meta level -> name
+        for items in market_group_items.values_mut() {
+            items.sort_by(|&a, &b| {
+                let ta = &sde.numeric.types[&a];
+                let tb = &sde.numeric.types[&b];
+                let ra = SdeBundle::meta_group_sort_rank(ta.meta_group_id);
+                let rb = SdeBundle::meta_group_sort_rank(tb.meta_group_id);
+                let ma = sde.base_attr(a, attrs::META_LEVEL).unwrap_or(0.0);
+                let mb = sde.base_attr(b, attrs::META_LEVEL).unwrap_or(0.0);
+                ra.cmp(&rb)
+                    .then_with(|| ma.partial_cmp(&mb).unwrap_or(std::cmp::Ordering::Equal))
+                    .then_with(|| sde.type_name(a).cmp(&sde.type_name(b)))
+            });
+        }
+
         Ok(Self {
             engine: DogmaEngine::new(sde),
+            variation_counts,
+            market_group_items,
         })
     }
 
@@ -76,7 +131,72 @@ impl WasmDogmaEngine {
             release_date: sde.release_date.clone(),
             type_count: sde.numeric.types.len(),
             ship_count,
+            market_group_count: sde.numeric.market_groups.len(),
         })
+    }
+
+    /// Return the EVE in-game Market Group hierarchy (for both Market Browser and Ship Tree).
+    pub fn get_market_tree(&self) -> Result<JsValue, JsValue> {
+        let sde = self.engine.sde();
+
+        // Compute recursive total item counts per market group
+        let mut total_counts: HashMap<u32, usize> = HashMap::new();
+        for (&mg_id, items) in &self.market_group_items {
+            let count = items.len();
+            let mut cur = Some(mg_id);
+            while let Some(id) = cur {
+                *total_counts.entry(id).or_default() += count;
+                cur = sde
+                    .numeric
+                    .market_groups
+                    .get(&id)
+                    .and_then(|mg| mg.parent_group_id);
+            }
+        }
+
+        let mut nodes: Vec<MarketGroupNodeJs> = sde
+            .numeric
+            .market_groups
+            .values()
+            .filter_map(|mg| {
+                let total = total_counts.get(&mg.market_group_id).copied().unwrap_or(0);
+                if total == 0 {
+                    return None;
+                }
+                let direct = self
+                    .market_group_items
+                    .get(&mg.market_group_id)
+                    .map(|v| v.len())
+                    .unwrap_or(0);
+                let name = sde
+                    .strings
+                    .market_group_names
+                    .get(&mg.market_group_id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("Group #{}", mg.market_group_id));
+                Some(MarketGroupNodeJs {
+                    id: mg.market_group_id,
+                    parent_id: mg.parent_group_id,
+                    name,
+                    has_types: mg.has_types || direct > 0,
+                    direct_item_count: direct,
+                    total_item_count: total,
+                })
+            })
+            .collect();
+
+        nodes.sort_by(|a, b| a.name.cmp(&b.name));
+        to_js(&nodes)
+    }
+
+    /// List all published items directly in a given EVE `market_group_id` (sorted like Pyfa).
+    pub fn list_items_in_market_group(&self, market_group_id: u32) -> Result<JsValue, JsValue> {
+        let items: Vec<ItemSummaryJs> = self
+            .market_group_items
+            .get(&market_group_id)
+            .map(|ids| ids.iter().map(|&tid| self.summarize_type(tid)).collect())
+            .unwrap_or_default();
+        to_js(&items)
     }
 
     /// List all published ships sorted by group and name.
@@ -103,52 +223,85 @@ impl WasmDogmaEngine {
     ) -> Result<JsValue, JsValue> {
         let sde = self.engine.sde();
         let q = query.trim().to_lowercase();
-        let max_results = limit.unwrap_or(150);
+        let tokens: Vec<&str> = q.split_whitespace().collect();
+        let max_results = limit.unwrap_or(200);
 
-        let mut results: Vec<ItemSummaryJs> = sde
+        let mut scored: Vec<(u8, u8, f64, ItemSummaryJs)> = sde
             .numeric
             .types
             .values()
-            .filter(|t| t.published && t.category_id != categories::SHIP && t.category_id != categories::SKILL)
             .filter(|t| {
+                t.published
+                    && t.category_id != categories::SHIP
+                    && t.category_id != categories::SKILL
+            })
+            .filter_map(|t| {
                 if let Some(ref sf) = slot_filter {
                     if sf == "Charge" {
-                        return t.category_id == categories::CHARGE;
-                    }
-                    let slot = sde.slot_for_type(t.type_id);
-                    let matches = match sf.as_str() {
-                        "High" => slot == Some(SlotType::High),
-                        "Mid" => slot == Some(SlotType::Mid),
-                        "Low" => slot == Some(SlotType::Low),
-                        "Rig" => slot == Some(SlotType::Rig),
-                        "Subsystem" => slot == Some(SlotType::Subsystem),
-                        "Drone" => slot == Some(SlotType::Drone),
-                        "Implant" => slot == Some(SlotType::Implant),
-                        "Booster" => slot == Some(SlotType::Booster),
-                        _ => true,
-                    };
-                    if !matches {
-                        return false;
+                        if t.category_id != categories::CHARGE {
+                            return None;
+                        }
+                    } else {
+                        let slot = sde.slot_for_type(t.type_id);
+                        let matches = match sf.as_str() {
+                            "High" => slot == Some(SlotType::High),
+                            "Mid" => slot == Some(SlotType::Mid),
+                            "Low" => slot == Some(SlotType::Low),
+                            "Rig" => slot == Some(SlotType::Rig),
+                            "Subsystem" => slot == Some(SlotType::Subsystem),
+                            "Drone" => slot == Some(SlotType::Drone),
+                            "Implant" => slot == Some(SlotType::Implant),
+                            "Booster" => slot == Some(SlotType::Booster),
+                            _ => true,
+                        };
+                        if !matches {
+                            return None;
+                        }
                     }
                 }
-                if q.is_empty() {
-                    return true;
+
+                let name = sde.type_name(t.type_id);
+                let name_lower = name.to_lowercase();
+                let mut match_tier = 2u8;
+                if !tokens.is_empty() {
+                    let group = sde
+                        .strings
+                        .group_names
+                        .get(&t.group_id)
+                        .map(|g| g.to_lowercase())
+                        .unwrap_or_default();
+                    let mg = t
+                        .market_group_id
+                        .and_then(|id| sde.strings.market_group_names.get(&id))
+                        .map(|m| m.to_lowercase())
+                        .unwrap_or_default();
+                    if !tokens
+                        .iter()
+                        .all(|tok| name_lower.contains(tok) || group.contains(tok) || mg.contains(tok))
+                    {
+                        return None;
+                    }
+                    if name_lower.starts_with(&q) {
+                        match_tier = 0;
+                    } else if name_lower.contains(&q) {
+                        match_tier = 1;
+                    }
                 }
-                let name = sde.type_name(t.type_id).to_lowercase();
-                let group = sde
-                    .strings
-                    .group_names
-                    .get(&t.group_id)
-                    .map(|g| g.to_lowercase())
-                    .unwrap_or_default();
-                q.split_whitespace()
-                    .all(|tok| name.contains(tok) || group.contains(tok))
+
+                let summary = self.summarize_type(t.type_id);
+                let rank = SdeBundle::meta_group_sort_rank(t.meta_group_id);
+                Some((match_tier, rank, summary.meta_level, summary))
             })
-            .map(|t| self.summarize_type(t.type_id))
             .collect();
 
-        results.sort_by(|a, b| a.group_name.cmp(&b.group_name).then_with(|| a.name.cmp(&b.name)));
-        results.truncate(max_results);
+        scored.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| a.3.name.cmp(&b.3.name))
+        });
+        scored.truncate(max_results);
+        let results: Vec<ItemSummaryJs> = scored.into_iter().map(|(_, _, _, s)| s).collect();
         to_js(&results)
     }
 
@@ -162,7 +315,7 @@ impl WasmDogmaEngine {
 
     /// Return raw SDE base attributes (`{ [attr_id]: value }`) for Abyssal mutaplasmid rolling.
     pub fn get_base_attributes(&self, type_id: u32) -> Result<JsValue, JsValue> {
-        let mut map = std::collections::BTreeMap::new();
+        let mut map = BTreeMap::new();
         if let Some(td) = self.engine.sde().numeric.type_dogma.get(&type_id) {
             for &(aid, val) in &td.attributes {
                 map.insert(aid, val);
@@ -282,14 +435,20 @@ impl WasmDogmaEngine {
             .get(&rec.group_id)
             .cloned()
             .unwrap_or_default();
+        let parent = rec.variation_parent_type_id.unwrap_or(type_id);
+        let variation_count = self.variation_counts.get(&parent).copied().unwrap_or(1);
         ItemSummaryJs {
             type_id,
             name: sde.type_name(type_id),
             group_id: rec.group_id,
             group_name,
             category_id: rec.category_id,
+            market_group_id: rec.market_group_id,
             slot: sde.slot_for_type(type_id),
             meta_level: sde.base_attr(type_id, attrs::META_LEVEL).unwrap_or(0.0),
+            meta_group_id: rec.meta_group_id,
+            meta_group_name: SdeBundle::meta_group_label(rec.meta_group_id),
+            variation_count,
             is_active: sde.is_active_module(type_id),
             is_overheatable: sde.is_overheatable(type_id),
             cpu: sde.base_attr(type_id, attrs::CPU).unwrap_or(0.0),

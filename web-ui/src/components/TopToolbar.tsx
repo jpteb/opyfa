@@ -214,25 +214,27 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               ))}
             </select>
 
-            <select
-              id="sde-compare-select"
-              className={`toolbar-select mono ${compareBuild ? 'compare-active' : ''}`}
-              value={compareBuild ?? ''}
-              onChange={(e) =>
-                onSelectCompareBuild(e.target.value ? Number(e.target.value) : null)
-              }
-              title="Compare active fit against another SDE build"
-              aria-label="Compare vs SDE"
-            >
-              <option value="">Compare vs: Off</option>
-              {manifest.builds
-                .filter((b) => b.build !== activeBuild)
-                .map((b) => (
-                  <option key={b.build} value={b.build}>
-                    vs {b.label}
-                  </option>
-                ))}
-            </select>
+            {manifest.builds.length > 1 && (
+              <select
+                id="sde-compare-select"
+                className={`toolbar-select mono ${compareBuild ? 'compare-active' : ''}`}
+                value={compareBuild ?? ''}
+                onChange={(e) =>
+                  onSelectCompareBuild(e.target.value ? Number(e.target.value) : null)
+                }
+                title="Compare active fit against another SDE build"
+                aria-label="Compare vs SDE"
+              >
+                <option value="">Compare vs: Off</option>
+                {manifest.builds
+                  .filter((b) => b.build !== activeBuild)
+                  .map((b) => (
+                    <option key={b.build} value={b.build}>
+                      vs {b.label}
+                    </option>
+                  ))}
+              </select>
+            )}
           </div>
         )}
 

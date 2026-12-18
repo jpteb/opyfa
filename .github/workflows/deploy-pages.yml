@@ -3,6 +3,9 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+  schedule:
+    # Daily check at 12:00 UTC (shortly after EVE Tranquility downtime / SDE releases)
+    - cron: '0 12 * * *'
   workflow_dispatch:
 
 permissions:
@@ -25,13 +28,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install wasm-bindgen-cli
         run: cargo install --locked wasm-bindgen-cli --version 0.2.130
-      - name: Compile sample SDE bundles (if needed) & WASM bindings
+      - name: Build WASM bindings
         run: |
-          cargo run -p eve-sde-compiler -- compile-sample --out-dir web-ui/public/sde
           cargo build --release --target wasm32-unknown-unknown -p eve-dogma-wasm
           wasm-bindgen target/wasm32-unknown-unknown/release/eve_dogma_wasm.wasm \
             --target web \
             --out-dir web-ui/src/wasm-pkg
+      - name: Fetch & compile latest CCP Tranquility SDE
+        run: |
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          EXISTING_SDE_BASE_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${REPO_NAME}/sde" \
+            bash ./scripts/fetch-sde.sh web-ui/public/sde
       - uses: pnpm/action-setup@v6
         with:
           version: 12
@@ -42,11 +49,10 @@ jobs:
           cache-dependency-path: web-ui/pnpm-lock.yaml
       - name: Build static web-ui for GitHub Pages
         working-directory: web-ui
-        env:
-          VITE_BASE_PATH: /${{ github.event.repository.name }}/
         run: |
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
           pnpm install --frozen-lockfile
-          pnpm build
+          VITE_BASE_PATH="/${REPO_NAME}/" pnpm build
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

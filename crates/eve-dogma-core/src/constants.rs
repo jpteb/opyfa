@@ -8,12 +8,13 @@ pub mod categories {
     pub const SKILL: u32 = 16;
     pub const DRONE: u32 = 18;
     pub const IMPLANT: u32 = 20;
+    pub const DEPLOYABLE: u32 = 22;
     pub const SUBSYSTEM: u32 = 32;
     pub const FIGHTER: u32 = 87;
 
     /// Categories retained during aggressive SDE stripping.
     pub const FITTING_CATEGORIES: &[u32] = &[
-        SHIP, MODULE, CHARGE, SKILL, DRONE, IMPLANT, SUBSYSTEM, FIGHTER,
+        SHIP, MODULE, CHARGE, SKILL, DRONE, IMPLANT, DEPLOYABLE, SUBSYSTEM, FIGHTER,
     ];
 
     /// Categories exempt from EVE stacking penalties when sourcing modifiers.
@@ -182,6 +183,7 @@ pub mod effects {
     pub const ONLINE: u32 = 16;
     pub const LAUNCHER_FITTED: u32 = 40;
     pub const TURRET_FITTED: u32 = 42;
+    pub const SKILL_EFFECT: u32 = 132;
     pub const RIG_SLOT: u32 = 2663;
     pub const SUBSYSTEM: u32 = 3772;
     pub const ADAPTIVE_ARMOR_HARDENER: u32 = 4928;

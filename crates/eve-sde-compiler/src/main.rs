@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use eve_dogma_core::{SdeBundle, SdeManifestEntry};
 use eve_sde_compiler::{
     compile_sqlite_sde,
+    jsonl::compile_jsonl_zip,
     sample::{build_sample_sde_equinox, build_sample_sde_revenant},
     upsert_manifest, write_bundle_zstd,
 };
@@ -12,7 +13,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     name = "eve-sde-compiler",
-    about = "Compile CCP EVE SDE into compact versioned .bin.zst bundles and sde-manifest.json"
+    about = "Compile CCP EVE SDE (official JSONL zip or SQLite) into compact versioned .bin.zst bundles and sde-manifest.json"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -21,6 +22,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Compile CCP's official Tranquility JSONL zip archive into a stripped .bin.zst bundle
+    CompileJsonl {
+        /// Path to eve-online-static-data-<build>-jsonl.zip
+        #[arg(long)]
+        zip: PathBuf,
+        /// Output directory (writes sde-<build>.bin.zst and updates sde-manifest.json)
+        #[arg(long)]
+        out_dir: PathBuf,
+        /// Optional human-readable patch label (defaults to "Tranquility <build>")
+        #[arg(long)]
+        label: Option<String>,
+        /// Zstd compression level (1..=22)
+        #[arg(long, default_value_t = 15)]
+        zstd_level: i32,
+    },
     /// Compile a CCP / Fuzzwork SQLite SDE into a stripped .bin.zst bundle
     Compile {
         /// Path to sqlite-latest.sqlite
@@ -59,6 +75,44 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Commands::CompileJsonl {
+            zip,
+            out_dir,
+            label,
+            zstd_level,
+        } => {
+            let bundle = compile_jsonl_zip(&zip, label)?;
+            let filename = format!("sde-{}.bin.zst", bundle.build);
+            let out_file = out_dir.join(&filename);
+            let size_bytes = write_bundle_zstd(&bundle, &out_file, zstd_level)?;
+            let manifest_path = out_dir.join("sde-manifest.json");
+            upsert_manifest(
+                &manifest_path,
+                SdeManifestEntry {
+                    build: bundle.build,
+                    label: bundle.label.clone(),
+                    release_date: bundle.release_date.clone(),
+                    filename,
+                    size_bytes,
+                    sha256: None,
+                    notes: Some(format!(
+                        "Official CCP Tranquility SDE ({} types, {} market groups)",
+                        bundle.numeric.types.len(),
+                        bundle.numeric.market_groups.len()
+                    )),
+                },
+            )?;
+            println!(
+                "Compiled CCP JSONL SDE {} ({}) -> {} ({:.2} MB, {} types, {} marketGroups, {} effects)",
+                bundle.build,
+                bundle.label,
+                out_file.display(),
+                size_bytes as f64 / (1024.0 * 1024.0),
+                bundle.numeric.types.len(),
+                bundle.numeric.market_groups.len(),
+                bundle.numeric.dogma_effects.len()
+            );
+        }
         Commands::Compile {
             sqlite,
             out_dir,
@@ -98,11 +152,11 @@ fn main() -> Result<()> {
             for (bundle, notes) in [
                 (
                     build_sample_sde_equinox(),
-                    "Baseline Equinox 22.01 balance snapshot",
+                    "Sample Equinox 22.01 balance snapshot (compact demo SDE)",
                 ),
                 (
                     build_sample_sde_revenant(),
-                    "Revenant 22.02 balance updates (+Rifter PG/Armor, +Caracal CPU/Shield, +Vedmak Armor, +Thukker Compact Shield Extender)",
+                    "Sample Revenant 22.02 balance snapshot (compact demo SDE)",
                 ),
             ] {
                 let filename = format!("sde-{}.bin.zst", bundle.build);
@@ -133,15 +187,16 @@ fn main() -> Result<()> {
         Commands::Inspect { bundle } => {
             let bytes = fs::read(&bundle)?;
             let parsed = SdeBundle::from_zstd_bytes(&bytes)?;
-            println!("SDE Build:   {} ({})", parsed.build, parsed.label);
-            println!("Released:    {}", parsed.release_date);
-            println!("Format Ver:  {}", parsed.format_version);
-            println!("Compressed:  {} bytes", bytes.len());
-            println!("Types:       {}", parsed.numeric.types.len());
-            println!("Groups:      {}", parsed.numeric.groups.len());
-            println!("Categories:  {}", parsed.numeric.categories.len());
-            println!("Attributes:  {}", parsed.numeric.dogma_attributes.len());
-            println!("Effects:     {}", parsed.numeric.dogma_effects.len());
+            println!("SDE Build:     {} ({})", parsed.build, parsed.label);
+            println!("Released:      {}", parsed.release_date);
+            println!("Format Ver:    {}", parsed.format_version);
+            println!("Compressed:    {} bytes", bytes.len());
+            println!("Types:         {}", parsed.numeric.types.len());
+            println!("Groups:        {}", parsed.numeric.groups.len());
+            println!("Market Groups: {}", parsed.numeric.market_groups.len());
+            println!("Categories:    {}", parsed.numeric.categories.len());
+            println!("Attributes:    {}", parsed.numeric.dogma_attributes.len());
+            println!("Effects:       {}", parsed.numeric.dogma_effects.len());
         }
     }
 

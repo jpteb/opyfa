@@ -19,7 +19,7 @@ function sdeUrl(path: string): string {
 }
 
 export async function fetchSdeManifest(): Promise<SdeManifest> {
-  const res = await fetch(sdeUrl('sde-manifest.json'));
+  const res = await fetch(sdeUrl('sde-manifest.json'), { cache: 'no-cache' });
   if (!res.ok) {
     throw new Error(`Failed to fetch sde-manifest.json (${res.status})`);
   }

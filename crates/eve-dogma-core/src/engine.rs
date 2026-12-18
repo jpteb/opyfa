@@ -292,12 +292,11 @@ impl DogmaEngine {
             nodes.insert(NodeId::Booster(idx), node);
         }
 
-        // 2. Multi-pass Dogma modifier solver
-        // Pass 1 resolves skill/implant/booster/hull/charge modifiers onto modules & skills;
-        // Pass 2 re-evaluates all modifiers using Pass 1's updated source values (so e.g.
-        // skills boosting a module's resistance bonus or overload boosting a hardener
-        // propagate accurately into the final ship attributes).
-        for _pass in 0..2 {
+        // 2. Multi-pass Dogma modifier solver (3 passes):
+        // Pass 1 resolves skill self-scaling (`attr *= skillLevel` in real CCP SDE) & item modifiers;
+        // Pass 2 resolves skill/implant/booster/hull/charge modifiers onto modules;
+        // Pass 3 resolves final module/rig/subsystem/skill modifiers onto Ship & items.
+        for _pass in 0..3 {
             let pending = self.collect_modifiers(&nodes);
             for node in nodes.values_mut() {
                 node.reset_to_base();
@@ -367,7 +366,13 @@ impl DogmaEngine {
         }
     }
 
-    fn effect_is_active_for_state(effect_category: u32, state: ModuleState) -> bool {
+    fn effect_is_active_for_state(effect_id: u32, effect_category: u32, state: ModuleState) -> bool {
+        if effect_id == effects::SKILL_EFFECT {
+            return false;
+        }
+        if effect_id == effects::ONLINE {
+            return state.is_online_or_higher();
+        }
         match state {
             ModuleState::Offline => false,
             ModuleState::Online => matches!(
@@ -410,38 +415,65 @@ impl DogmaEngine {
             let stacking_exempt =
                 categories::STACKING_EXEMPT_CATEGORIES.contains(&source.category_id);
 
-            // Skills scale their modifying attributes by skillLevel (attr 280) when the
-            // effect isn't directly using attr 280. In CCP SDE, skill effects multiply by
-            // skillLevel via a pre-step or store per-level bonuses on the skill attribute.
-            // To handle both CCP raw per-level attributes and direct skillLevel attributes cleanly:
-            let skill_level_mult = if source.category_id == categories::SKILL {
+            let is_skill = source.category_id == categories::SKILL;
+            let skill_level_mult = if is_skill {
                 source.attr(&self.sde, attrs::SKILL_LEVEL)
             } else {
                 1.0
             };
 
-            if source.category_id == categories::SKILL && skill_level_mult <= 0.0 {
+            if is_skill && skill_level_mult <= 0.0 {
                 continue;
             }
+
+            // Real CCP SDE skills include their own `ItemModifier(Item, modifying=skillLevel, PreMul)`
+            // effect (e.g. effect 368). Only apply fallback `* skill_level_mult` when a skill has
+            // no native self-scaling modifier (such as our synthetic unit-test SDE).
+            let skill_has_native_scaling = is_skill
+                && td.effects.iter().any(|&(eid, _)| {
+                    eid != effects::SKILL_EFFECT
+                        && self
+                            .sde
+                            .numeric
+                            .dogma_effects
+                            .get(&eid)
+                            .map(|e| {
+                                e.modifiers.iter().any(|m| {
+                                    m.domain == ModifierDomain::Item
+                                        && m.func == ModifierFunc::ItemModifier
+                                        && m.modifying_attribute_id == attrs::SKILL_LEVEL
+                                })
+                            })
+                            .unwrap_or(false)
+                });
 
             for &(effect_id, _) in &td.effects {
                 let Some(effect) = self.sde.numeric.dogma_effects.get(&effect_id) else {
                     continue;
                 };
-                if !Self::effect_is_active_for_state(effect.effect_category, source.state) {
+                if !Self::effect_is_active_for_state(effect_id, effect.effect_category, source.state)
+                {
                     continue;
                 }
 
                 for m in &effect.modifiers {
                     let mut mod_val = source.attr(&self.sde, m.modifying_attribute_id);
-                    if source.category_id == categories::SKILL
+                    if is_skill
+                        && !skill_has_native_scaling
                         && m.modifying_attribute_id != attrs::SKILL_LEVEL
                     {
                         mod_val *= skill_level_mult;
                     }
 
                     // Determine target nodes based on domain + func
-                    let targets = self.resolve_modifier_targets(source, m.domain, m.func, m.group_id, m.skill_type_id, nodes);
+                    let targets = self.resolve_modifier_targets(
+                        source,
+                        m.domain,
+                        m.func,
+                        m.group_id,
+                        m.skill_type_id,
+                        nodes,
+                    );
                     for target in targets {
                         pending.push(PendingModifier {
                             target,

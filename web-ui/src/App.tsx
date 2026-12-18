@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CenterPane } from './components/CenterPane';
-import { LeftPane } from './components/LeftPane';
+import { LeftPane, type LeftTab } from './components/LeftPane';
 import {
   ImportFitModal,
   MutateModuleModal,
@@ -34,11 +34,13 @@ import type {
   FitLibrary,
   FitState,
   ItemSummary,
+  MarketGroupNode,
   ModuleState,
   SdeManifest,
   ShareHashResult,
   ShipStats,
   SkillProfile,
+  SlotType,
   StatsDelta,
   ZipImportResult,
 } from './types';
@@ -62,9 +64,11 @@ export function App() {
   const [activeFitId, setActiveFitId] = useState<string | null>(null);
   const [selectedModuleIndex, setSelectedModuleIndex] = useState<number | null>(null);
 
+  const [leftTab, setLeftTab] = useState<LeftTab>('market');
   const [searchQuery, setSearchQuery] = useState('');
   const [slotFilter, setSlotFilter] = useState('All');
   const [ships, setShips] = useState<ItemSummary[]>([]);
+  const [marketTree, setMarketTree] = useState<MarketGroupNode[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
   // Phase 3 (Local ESI) & Phase 4 (Opt-In Cloud Sync)
@@ -80,7 +84,7 @@ export function App() {
   });
 
   // Desktop resizable pane widths
-  const [leftWidth, setLeftWidth] = useState(280);
+  const [leftWidth, setLeftWidth] = useState(300);
   const [rightWidth, setRightWidth] = useState(310);
 
   // Mobile active tab (< 1024px)
@@ -153,8 +157,13 @@ export function App() {
           );
         }
 
+        // Default to latest full SDE (e.g. Tranquility 3857798) if user was on an old sample build
+        const savedIsOldSample =
+          settings.activeSdeBuild === 2710450 || settings.activeSdeBuild === 2548210;
         const targetBuild =
-          mf.builds.find((b) => b.build === settings.activeSdeBuild)?.build ?? mf.latest_build;
+          !savedIsOldSample && mf.builds.find((b) => b.build === settings.activeSdeBuild)
+            ? settings.activeSdeBuild!
+            : mf.latest_build;
         const entry = mf.builds.find((b) => b.build === targetBuild) ?? mf.builds[0];
         if (!entry) throw new Error('sde-manifest.json contains no builds');
 
@@ -165,8 +174,24 @@ export function App() {
         setActiveBuild(entry.build);
         setEngine(loadedEngine);
         setShips(loadedEngine.list_ships() as ItemSummary[]);
+        setMarketTree(loadedEngine.get_market_tree() as MarketGroupNode[]);
 
-        let initialLib = savedLib && savedLib.fits.length > 0 ? savedLib : createStarterFits();
+        // Migrate v1 sample starter fits cleanly to v2 real Tranquility starter fits
+        const starter = createStarterFits();
+        const starterIds = new Set(starter.fits.map((f) => f.id));
+        let initialLib: FitLibrary;
+        if (!savedLib || savedLib.fits.length === 0) {
+          initialLib = starter;
+        } else if ((savedLib.version ?? 1) < 2) {
+          const customUserFits = savedLib.fits.filter((f) => !starterIds.has(f.id));
+          initialLib = {
+            version: 2,
+            folders: Array.from(new Set([...starter.folders, ...savedLib.folders])).sort(),
+            fits: [...starter.fits, ...customUserFits],
+          };
+        } else {
+          initialLib = savedLib;
+        }
         let initialFitId =
           initialLib.fits.find((f) => f.id === settings.activeFitId)?.id ??
           initialLib.fits[0]?.id ??
@@ -238,6 +263,7 @@ export function App() {
         setActiveBuild(build);
         setEngine(nextEngine);
         setShips(nextEngine.list_ships() as ItemSummary[]);
+        setMarketTree(nextEngine.get_market_tree() as MarketGroupNode[]);
         if (compareBuild === build) {
           setCompareBuild(null);
           setCompareEngine(null);
@@ -891,10 +917,16 @@ export function App() {
       <div className={`workspace mobile-tab-${mobileTab}`}>
         <div className="pane-slot pane-slot-left" style={{ width: leftWidth }}>
           <LeftPane
+            activeTab={leftTab}
+            onChangeTab={setLeftTab}
             library={library}
             activeFitId={activeFitId}
             ships={ships}
+            marketTree={marketTree}
             marketItems={marketItems}
+            listItemsInMarketGroup={(mgId) =>
+              engine ? (engine.list_items_in_market_group(mgId) as ItemSummary[]) : []
+            }
             searchQuery={searchQuery}
             slotFilter={slotFilter}
             searchInputRef={searchInputRef}
@@ -987,7 +1019,24 @@ export function App() {
                 ),
               }))
             }
+            onDuplicateModule={(idx) =>
+              updateActiveFit((fit) => {
+                const src = fit.modules[idx];
+                if (!src) return fit;
+                const copy = structuredClone(src);
+                const next = [...fit.modules];
+                next.splice(idx + 1, 0, copy);
+                return { ...fit, modules: next };
+              })
+            }
             onRemoveModule={handleRemoveModule}
+            onBrowseSlotInMarket={(slot: SlotType) => {
+              setLeftTab('market');
+              setSearchQuery('');
+              setSlotFilter(slot);
+              setMobileTab('browse');
+              setTimeout(() => searchInputRef.current?.focus(), 0);
+            }}
             onOpenMutateModal={(idx) => setMutateModuleIndex(idx)}
             onUpdateDroneActive={(idx, diff) =>
               updateActiveFit((fit) => ({

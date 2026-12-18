@@ -337,12 +337,15 @@ impl SdeBundle {
             .unwrap_or(false)
     }
 
-    /// Check if a type is an active module (has an active/target effect).
+    /// Check if a type is an active module (has an active/target effect other than `online` #16).
     pub fn is_active_module(&self, type_id: u32) -> bool {
         let Some(td) = self.numeric.type_dogma.get(&type_id) else {
             return false;
         };
         td.effects.iter().any(|&(eid, _)| {
+            if eid == effects::ONLINE {
+                return false;
+            }
             self.numeric
                 .dogma_effects
                 .get(&eid)
@@ -377,28 +380,65 @@ impl SdeBundle {
         map
     }
 
-    /// Find meta variants sharing the same `variation_parent_type_id` (or self as parent).
+    /// Human-readable short label for EVE `metaGroupID`.
+    pub fn meta_group_label(meta_group_id: Option<u32>) -> &'static str {
+        match meta_group_id {
+            Some(1) => "T1",
+            Some(2) => "T2",
+            Some(3) => "Storyline",
+            Some(4) => "Faction",
+            Some(5) => "Officer",
+            Some(6) => "Deadspace",
+            Some(14) => "T3",
+            Some(52) => "Faction",
+            Some(53) => "T2",
+            Some(54) => "Abyssal",
+            _ => "T1",
+        }
+    }
+
+    /// Sort rank for EVE `metaGroupID` matching Pyfa's variation ordering.
+    pub fn meta_group_sort_rank(meta_group_id: Option<u32>) -> u8 {
+        match meta_group_id {
+            Some(1) | None => 0,  // Tech I & Meta 1-4
+            Some(2) | Some(53) => 1, // Tech II
+            Some(14) => 2,        // Tech III
+            Some(3) => 3,         // Storyline
+            Some(4) | Some(52) => 4, // Faction
+            Some(6) => 5,         // Deadspace
+            Some(5) => 6,         // Officer
+            Some(54) => 7,        // Abyssal
+            _ => 8,
+        }
+    }
+
+    /// Find meta variants sharing the same `variation_parent_type_id` (or self as parent),
+    /// ordered like Pyfa (T1 -> Meta -> T2 -> Storyline -> Faction -> Deadspace -> Officer).
     pub fn meta_variants(&self, type_id: u32) -> Vec<u32> {
         let Some(rec) = self.numeric.types.get(&type_id) else {
             return Vec::new();
         };
         let parent = rec.variation_parent_type_id.unwrap_or(type_id);
-        let mut variants: Vec<(f64, u32)> = self
+        let mut variants: Vec<(u8, f64, String, u32)> = self
             .numeric
             .types
             .values()
-            .filter(|t| t.published && (t.type_id == parent || t.variation_parent_type_id == Some(parent)))
+            .filter(|t| {
+                t.published
+                    && (t.type_id == parent || t.variation_parent_type_id == Some(parent))
+            })
             .map(|t| {
+                let rank = Self::meta_group_sort_rank(t.meta_group_id);
                 let meta = self.base_attr(t.type_id, attrs::META_LEVEL).unwrap_or(0.0);
-                (meta, t.type_id)
+                (rank, meta, self.type_name(t.type_id), t.type_id)
             })
             .collect();
         variants.sort_by(|a, b| {
-            a.0.partial_cmp(&b.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.1.cmp(&b.1))
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| a.2.cmp(&b.2))
         });
-        variants.into_iter().map(|(_, tid)| tid).collect()
+        variants.into_iter().map(|(_, _, _, tid)| tid).collect()
     }
 
     /// List compatible charge `type_id`s for a given module `type_id`.

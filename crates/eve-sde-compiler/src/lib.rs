@@ -1,5 +1,6 @@
 //! CCP SDE (SQLite & YAML) compilation with aggressive table/category stripping.
 
+pub mod jsonl;
 pub mod sample;
 
 use anyhow::{Context, Result};
