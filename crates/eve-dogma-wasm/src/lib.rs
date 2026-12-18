@@ -99,10 +99,11 @@ pub struct WasmDogmaEngine {
 
 #[wasm_bindgen]
 impl WasmDogmaEngine {
-    /// Decompress a `.bin.zst` SDE bundle and instantiate a `WasmDogmaEngine`.
+    /// Decompress a `.bin.zst` (Zstd), `.bin.gz` (Gzip), or raw postcard SDE bundle
+    /// and instantiate a `WasmDogmaEngine`.
     #[wasm_bindgen(constructor)]
     pub fn from_zstd_bytes(bytes: &[u8]) -> Result<WasmDogmaEngine, JsValue> {
-        let sde = SdeBundle::from_zstd_bytes(bytes)
+        let sde = SdeBundle::from_bytes_auto(bytes)
             .map_err(|e| JsValue::from_str(&format!("SDE load error: {e}")))?;
 
         let mut variation_counts: HashMap<u32, usize> = HashMap::new();
@@ -1046,6 +1047,73 @@ fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Serialization error: {e}")))?;
     js_sys::JSON::parse(&json_str)
         .map_err(|e| JsValue::from_str(&format!("JSON.parse error: {e:?}")))
+}
+
+#[wasm_bindgen]
+impl WasmDogmaEngine {
+    /// Export `effect_id -> effect_category` JSON map from this engine so legacy
+    /// Fuzzwork `.csv.bz2` SDEs (which omit `effectCategory`) resolve exact categories.
+    pub fn export_effect_categories_json(&self) -> String {
+        let map: HashMap<u32, u32> = self
+            .engine
+            .sde()
+            .numeric
+            .dogma_effects
+            .iter()
+            .map(|(&id, eff)| (id, eff.effect_category))
+            .collect();
+        serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+/// Compile 9 Fuzzwork CSV (or `.csv.bz2`) files directly in WebAssembly into a
+/// compact gzip-compressed postcard `SdeBundle` suitable for IndexedDB caching.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn compile_fuzzwork_sde(
+    build: u32,
+    label: &str,
+    release_date: &str,
+    inv_categories: &[u8],
+    inv_groups: &[u8],
+    inv_market_groups: &[u8],
+    inv_meta_types: &[u8],
+    inv_types: &[u8],
+    dgm_attribute_types: &[u8],
+    dgm_effects: &[u8],
+    dgm_type_attributes: &[u8],
+    dgm_type_effects: &[u8],
+    fallback_effect_categories_json: Option<String>,
+) -> Result<Vec<u8>, JsValue> {
+    let fallback: Option<HashMap<u32, u32>> = match fallback_effect_categories_json {
+        Some(ref raw) if !raw.trim().is_empty() => serde_json::from_str(raw).ok(),
+        _ => None,
+    };
+
+    let inputs = eve_dogma_core::fuzzwork::FuzzworkCsvInputs {
+        inv_categories,
+        inv_groups,
+        inv_market_groups,
+        inv_meta_types,
+        inv_types,
+        dgm_attribute_types,
+        dgm_effects,
+        dgm_type_attributes,
+        dgm_type_effects,
+    };
+
+    let bundle = eve_dogma_core::fuzzwork::compile_fuzzwork_csv_sde(
+        &inputs,
+        build,
+        label.to_string(),
+        release_date.to_string(),
+        fallback.as_ref(),
+    )
+    .map_err(|e| JsValue::from_str(&format!("Fuzzwork SDE compile error: {e}")))?;
+
+    bundle
+        .to_gzip_bytes()
+        .map_err(|e| JsValue::from_str(&format!("SDE gzip error: {e}")))
 }
 
 #[cfg(test)]

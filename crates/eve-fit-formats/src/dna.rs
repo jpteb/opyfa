@@ -114,7 +114,7 @@ pub fn parse_dna(input: &str, sde: &SdeBundle) -> Result<FitState, DnaError> {
             fit.drones.push(FittedDrone {
                 type_id: tid,
                 quantity: qty,
-                active_count: qty.min(5),
+                active_count: 0,
             });
         } else if rec.category_id == categories::CHARGE {
             charges.push(tid);

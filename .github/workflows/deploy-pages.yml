@@ -34,9 +34,10 @@ jobs:
           wasm-bindgen target/wasm32-unknown-unknown/release/eve_dogma_wasm.wasm \
             --target web \
             --out-dir web-ui/src/wasm-pkg
-      - name: Fetch & compile latest CCP Tranquility SDE
+      - name: Fetch & compile latest 5 CCP Tranquility SDE builds + Fuzzwork catalog
         run: |
           REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          MAX_SDE_BUILDS=5 \
           EXISTING_SDE_BASE_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${REPO_NAME}/sde" \
             bash ./scripts/fetch-sde.sh web-ui/public/sde
       - uses: pnpm/action-setup@v6

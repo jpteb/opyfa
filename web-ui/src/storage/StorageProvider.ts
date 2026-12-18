@@ -10,7 +10,7 @@
  */
 
 import type { EveSsoSession } from '../esi/eveSsoPkce';
-import type { FitLibrary, SkillProfile } from '../types';
+import type { FitLibrary, SdeManifestEntry, SkillProfile } from '../types';
 
 export interface CloudSyncConfig {
   enabled: boolean;
@@ -27,6 +27,7 @@ export interface AppSettings {
   esiClientId?: string;
   cloudSync?: CloudSyncConfig;
   savedSkillProfiles?: SkillProfile[];
+  customSdeEntries?: SdeManifestEntry[];
 }
 
 export interface CloudSyncEnvelope {
@@ -43,6 +44,9 @@ export interface StorageProvider {
   saveSettings(settings: AppSettings): Promise<void>;
   getCachedSde(build: number): Promise<Uint8Array | null>;
   putCachedSde(build: number, bytes: Uint8Array): Promise<void>;
+  deleteCachedSde(build: number): Promise<void>;
+  listCachedSdeBuilds(): Promise<number[]>;
+  pruneCachedSdes(keepBuilds: number[]): Promise<void>;
   // Local-only auth token stores (NEVER synced to cloud)
   loadLocalEsiSession(): Promise<EveSsoSession | null>;
   saveLocalEsiSession(session: EveSsoSession | null): Promise<void>;
@@ -112,6 +116,18 @@ function idbDelete(storeName: string, key: IDBValidKey): Promise<void> {
   );
 }
 
+function idbGetAllKeys(storeName: string): Promise<IDBValidKey[]> {
+  return openDb().then(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).getAllKeys();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      }),
+  );
+}
+
 export class LocalStorageProvider implements StorageProvider {
   readonly mode: 'local' | 'cloud' = 'local';
 
@@ -151,6 +167,40 @@ export class LocalStorageProvider implements StorageProvider {
 
   async putCachedSde(build: number, bytes: Uint8Array): Promise<void> {
     await idbPut(STORE_SDE, `sde-${build}`, bytes);
+  }
+
+  async deleteCachedSde(build: number): Promise<void> {
+    await idbDelete(STORE_SDE, `sde-${build}`);
+  }
+
+  async listCachedSdeBuilds(): Promise<number[]> {
+    try {
+      const keys = await idbGetAllKeys(STORE_SDE);
+      const builds: number[] = [];
+      for (const key of keys) {
+        if (typeof key === 'string' && key.startsWith('sde-')) {
+          const parsed = Number.parseInt(key.slice(4), 10);
+          if (Number.isFinite(parsed)) builds.push(parsed);
+        }
+      }
+      return builds;
+    } catch {
+      return [];
+    }
+  }
+
+  async pruneCachedSdes(keepBuilds: number[]): Promise<void> {
+    try {
+      const keep = new Set(keepBuilds.map((b) => `sde-${b}`));
+      const keys = await idbGetAllKeys(STORE_SDE);
+      await Promise.all(
+        keys
+          .filter((k) => typeof k === 'string' && k.startsWith('sde-') && !keep.has(k))
+          .map((k) => idbDelete(STORE_SDE, k)),
+      );
+    } catch {
+      // Best-effort cache cleanup
+    }
   }
 
   async loadLocalEsiSession(): Promise<EveSsoSession | null> {

@@ -115,11 +115,27 @@ export interface SdeManifestEntry {
   size_bytes: number;
   sha256?: string | null;
   notes?: string | null;
+  source?: 'prebuilt' | 'fuzzwork';
 }
 
 export interface SdeManifest {
   latest_build: number;
   builds: SdeManifestEntry[];
+}
+
+export interface HistoricalSdeCatalogEntry {
+  id: string;
+  build: number;
+  label: string;
+  release_date: string;
+  format: 'csv' | 'csv_bz2';
+  base_url: string;
+  approx_download_mb: number;
+}
+
+export interface HistoricalSdeCatalog {
+  generated_at: string;
+  entries: HistoricalSdeCatalogEntry[];
 }
 
 export interface MarketGroupNode {

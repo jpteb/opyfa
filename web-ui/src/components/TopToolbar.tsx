@@ -8,6 +8,8 @@ interface TopToolbarProps {
   manifest: SdeManifest | null;
   activeBuild: number | null;
   compareBuild: number | null;
+  sdeBusy: boolean;
+  cachedSdeBuilds: Set<number>;
   calcTimeMs: number | null;
   esiSession: EveSsoSession | null;
   cloudSession: EveSsoSession | null;
@@ -16,6 +18,7 @@ interface TopToolbarProps {
   onChangeSkillProfile: (profile: SkillProfile) => void;
   onSelectSdeBuild: (build: number) => void;
   onSelectCompareBuild: (build: number | null) => void;
+  onOpenOlderSde: () => void;
   onOpenImport: () => void;
   onOpenShare: () => void;
   onOpenCompareFits: () => void;
@@ -26,6 +29,8 @@ interface TopToolbarProps {
   onImportZipFile: (file: File) => void;
 }
 
+const LOAD_OLDER_SDE_VALUE = '__load_older_sde__';
+
 const BUILTIN_PROFILES: SkillProfile[] = [
   { name: 'All V', default_level: 5 },
   { name: 'All IV', default_level: 4 },
@@ -33,12 +38,25 @@ const BUILTIN_PROFILES: SkillProfile[] = [
   { name: 'All 0', default_level: 0 },
 ];
 
+function formatSdeShortLabel(label: string, releaseDate: string, build: number): string {
+  // Date-keyed legacy Fuzzwork dumps (2019–2025) use YYYYMMDD as build key
+  if (build >= 20000000 && releaseDate) {
+    return `${releaseDate} (archive)`;
+  }
+  if (releaseDate && /^Tranquility\b/i.test(label)) {
+    return `${releaseDate} (#${build})`;
+  }
+  return `${label} (#${build})`;
+}
+
 export const TopToolbar: React.FC<TopToolbarProps> = ({
   fit,
   stats,
   manifest,
   activeBuild,
   compareBuild,
+  sdeBusy,
+  cachedSdeBuilds,
   calcTimeMs,
   esiSession,
   cloudSession,
@@ -47,6 +65,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onChangeSkillProfile,
   onSelectSdeBuild,
   onSelectCompareBuild,
+  onOpenOlderSde,
   onOpenImport,
   onOpenShare,
   onOpenCompareFits,
@@ -204,14 +223,27 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               id="sde-version-select"
               className="toolbar-select mono"
               value={activeBuild ?? ''}
-              onChange={(e) => onSelectSdeBuild(Number(e.target.value))}
-              title="Active EVE Static Data Export version"
+              disabled={sdeBusy}
+              onChange={(e) => {
+                if (e.target.value === LOAD_OLDER_SDE_VALUE) {
+                  onOpenOlderSde();
+                  return;
+                }
+                onSelectSdeBuild(Number(e.target.value));
+              }}
+              title="Active EVE Static Data Export version (✓ = cached locally in IndexedDB)"
             >
-              {manifest.builds.map((b) => (
-                <option key={b.build} value={b.build}>
-                  {b.label} (#{b.build})
-                </option>
-              ))}
+              {manifest.builds.map((b) => {
+                const isCached = cachedSdeBuilds.has(b.build);
+                const short = formatSdeShortLabel(b.label, b.release_date, b.build);
+                return (
+                  <option key={b.build} value={b.build}>
+                    {short}
+                    {manifest.builds.length > 1 && isCached ? ' ✓' : ''}
+                  </option>
+                );
+              })}
+              <option value={LOAD_OLDER_SDE_VALUE}>+ Load older SDE…</option>
             </select>
 
             {manifest.builds.length > 1 && (
@@ -219,6 +251,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                 id="sde-compare-select"
                 className={`toolbar-select mono ${compareBuild ? 'compare-active' : ''}`}
                 value={compareBuild ?? ''}
+                disabled={sdeBusy}
                 onChange={(e) =>
                   onSelectCompareBuild(e.target.value ? Number(e.target.value) : null)
                 }
@@ -230,7 +263,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   .filter((b) => b.build !== activeBuild)
                   .map((b) => (
                     <option key={b.build} value={b.build}>
-                      vs {b.label}
+                      vs {formatSdeShortLabel(b.label, b.release_date, b.build)}
                     </option>
                   ))}
               </select>

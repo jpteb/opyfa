@@ -7,6 +7,7 @@ import {
   ShareFitModal,
   ZipImportModal,
 } from './components/Modals';
+import { OlderSdeModal } from './components/OlderSdeModal';
 import {
   CloudSyncModal,
   CompareFitsModal,
@@ -15,7 +16,14 @@ import {
 import { RightPane } from './components/RightPane';
 import { TopToolbar } from './components/TopToolbar';
 import { createStarterFits } from './data/starterFits';
-import { fetchSdeManifest, loadSdeEngine, type WasmDogmaEngine } from './engine/wasmClient';
+import {
+  downloadAndCompileFuzzworkSde,
+  evictCachedEngine,
+  fetchHistoricalSdeCatalog,
+  fetchSdeManifest,
+  loadSdeEngine,
+  type WasmDogmaEngine,
+} from './engine/wasmClient';
 import { fetchMarketPrices } from './esi/marketPrices';
 import {
   completeEvePkceCallbackIfPresent,
@@ -37,11 +45,14 @@ import type {
   FitLibrary,
   FitState,
   GroupedCharges,
+  HistoricalSdeCatalog,
+  HistoricalSdeCatalogEntry,
   ImplantSetFamily,
   ItemSummary,
   MarketGroupNode,
   ModuleState,
   SdeManifest,
+  SdeManifestEntry,
   ShareHashResult,
   ShipStats,
   SkillProfile,
@@ -80,6 +91,10 @@ function rigSizeName(size: number | null | undefined): string {
 
 export function App() {
   const [manifest, setManifest] = useState<SdeManifest | null>(null);
+  const [historicalCatalog, setHistoricalCatalog] = useState<HistoricalSdeCatalog | null>(null);
+  const [customSdeEntries, setCustomSdeEntries] = useState<SdeManifestEntry[]>([]);
+  const [cachedSdeBuilds, setCachedSdeBuilds] = useState<Set<number>>(() => new Set());
+  const [sdeBusy, setSdeBusy] = useState(false);
   const [activeBuild, setActiveBuild] = useState<number | null>(null);
   const [compareBuild, setCompareBuild] = useState<number | null>(null);
   const [engine, setEngine] = useState<WasmDogmaEngine | null>(null);
@@ -125,6 +140,12 @@ export function App() {
   const [showCompareFitsModal, setShowCompareFitsModal] = useState(false);
   const [showLocalEsiModal, setShowLocalEsiModal] = useState(false);
   const [showCloudSyncModal, setShowCloudSyncModal] = useState(false);
+  const [showOlderSdeModal, setShowOlderSdeModal] = useState(false);
+  const [olderSdeBusyId, setOlderSdeBusyId] = useState<string | null>(null);
+  const [olderSdeProgress, setOlderSdeProgress] = useState<{ stage: string; pct: number } | null>(
+    null,
+  );
+  const [olderSdeError, setOlderSdeError] = useState<string | null>(null);
   const [shareModalData, setShareModalData] = useState<{
     result: ShareHashResult;
     fullUrl: string;
@@ -135,6 +156,7 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimer = useRef<number | null>(null);
   const libraryRef = useRef<FitLibrary>(library);
+  const effectCategoriesRef = useRef<string | null>(null);
 
   useEffect(() => {
     libraryRef.current = library;
@@ -196,16 +218,32 @@ export function App() {
           console.warn('PKCE callback error:', oauthErr);
         }
 
-        const [mf, savedLib, settings, storedEsi, storedCloud] = await Promise.all([
-          fetchSdeManifest(),
-          defaultStorageProvider.loadLibrary(),
-          defaultStorageProvider.loadSettings(),
-          defaultStorageProvider.loadLocalEsiSession(),
-          defaultStorageProvider.loadCloudIdentitySession(),
-        ]);
+        const [mf, catalog, savedLib, settings, storedEsi, storedCloud, cachedIds] =
+          await Promise.all([
+            fetchSdeManifest(),
+            fetchHistoricalSdeCatalog(),
+            defaultStorageProvider.loadLibrary(),
+            defaultStorageProvider.loadSettings(),
+            defaultStorageProvider.loadLocalEsiSession(),
+            defaultStorageProvider.loadCloudIdentitySession(),
+            defaultStorageProvider.listCachedSdeBuilds(),
+          ]);
         if (cancelled) return;
 
+        const cachedIdSet = new Set(cachedIds);
+        const prebuiltIdSet = new Set(mf.builds.map((b) => b.build));
+        const validCustom = (settings.customSdeEntries ?? []).filter(
+          (c) => !prebuiltIdSet.has(c.build) && cachedIdSet.has(c.build),
+        );
+
+        // Prune stale pre-compiled builds that rolled past the latest-5 window,
+        // while keeping user-installed older Fuzzwork builds intact.
+        const keepIds = [...mf.builds.map((b) => b.build), ...validCustom.map((c) => c.build)];
+        defaultStorageProvider.pruneCachedSdes(keepIds).catch(() => {});
+
         setManifest(mf);
+        setHistoricalCatalog(catalog);
+        setCustomSdeEntries(validCustom);
         setEsiSession(callbackSession?.purpose === 'gameplay_esi' ? callbackSession : storedEsi);
         setCloudSession(
           callbackSession?.purpose === 'cloud_sync' ? callbackSession : storedCloud,
@@ -222,19 +260,26 @@ export function App() {
           );
         }
 
+        const allBootBuilds = [...mf.builds, ...validCustom];
         // Default to latest full SDE (e.g. Tranquility 3857798) if user was on an old sample build
         const savedIsOldSample =
           settings.activeSdeBuild === 2710450 || settings.activeSdeBuild === 2548210;
         const targetBuild =
-          !savedIsOldSample && mf.builds.find((b) => b.build === settings.activeSdeBuild)
+          !savedIsOldSample && allBootBuilds.find((b) => b.build === settings.activeSdeBuild)
             ? settings.activeSdeBuild!
             : mf.latest_build;
-        const entry = mf.builds.find((b) => b.build === targetBuild) ?? mf.builds[0];
+        const entry = allBootBuilds.find((b) => b.build === targetBuild) ?? mf.builds[0];
         if (!entry) throw new Error('sde-manifest.json contains no builds');
 
         setLoadingMsg(`Loading SDE ${entry.label}...`);
         const { engine: loadedEngine } = await loadSdeEngine(entry, defaultStorageProvider);
         if (cancelled) return;
+
+        if (entry.source !== 'fuzzwork') {
+          effectCategoriesRef.current = loadedEngine.export_effect_categories_json();
+        }
+        cachedIdSet.add(entry.build);
+        setCachedSdeBuilds(new Set([...cachedIdSet].filter((id) => keepIds.includes(id))));
 
         setActiveBuild(entry.build);
         setEngine(loadedEngine);
@@ -367,21 +412,52 @@ export function App() {
         esiClientId,
         cloudSync: cloudConfig,
         savedSkillProfiles,
+        customSdeEntries,
       })
       .catch(() => {});
-  }, [activeBuild, activeFitId, openFitIds, esiClientId, cloudConfig, savedSkillProfiles]);
+  }, [
+    activeBuild,
+    activeFitId,
+    openFitIds,
+    esiClientId,
+    cloudConfig,
+    savedSkillProfiles,
+    customSdeEntries,
+  ]);
+
+  // Combined manifest = latest 5 pre-compiled SDEs + any manually downloaded Fuzzwork SDEs
+  const effectiveManifest = useMemo<SdeManifest | null>(() => {
+    if (!manifest) return null;
+    const prebuiltIds = new Set(manifest.builds.map((b) => b.build));
+    const merged = [
+      ...manifest.builds,
+      ...customSdeEntries.filter((c) => !prebuiltIds.has(c.build)),
+    ].sort((a, b) => {
+      const dateCmp = (b.release_date || '').localeCompare(a.release_date || '');
+      return dateCmp !== 0 ? dateCmp : b.build - a.build;
+    });
+    return {
+      latest_build: manifest.latest_build,
+      builds: merged,
+    };
+  }, [manifest, customSdeEntries]);
 
   // Switch active SDE build
   const handleSelectSdeBuild = useCallback(
     async (build: number) => {
-      if (!manifest) return;
-      const entry = manifest.builds.find((b) => b.build === build);
+      if (!effectiveManifest) return;
+      const entry = effectiveManifest.builds.find((b) => b.build === build);
       if (!entry) return;
+      setSdeBusy(true);
       try {
         const { engine: nextEngine, fromCache } = await loadSdeEngine(
           entry,
           defaultStorageProvider,
         );
+        if (entry.source !== 'fuzzwork') {
+          effectCategoriesRef.current = nextEngine.export_effect_categories_json();
+        }
+        setCachedSdeBuilds((prev) => new Set(prev).add(build));
         setActiveBuild(build);
         setEngine(nextEngine);
         setShips(nextEngine.list_ships() as ItemSummary[]);
@@ -395,31 +471,118 @@ export function App() {
         );
       } catch (e) {
         showToast(`SDE switch failed: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setSdeBusy(false);
       }
     },
-    [manifest, compareBuild, showToast],
+    [effectiveManifest, compareBuild, showToast],
   );
 
   // Switch comparison SDE build
   const handleSelectCompareBuild = useCallback(
     async (build: number | null) => {
-      if (!build || !manifest) {
+      if (!build || !effectiveManifest) {
         setCompareBuild(null);
         setCompareEngine(null);
         return;
       }
-      const entry = manifest.builds.find((b) => b.build === build);
+      const entry = effectiveManifest.builds.find((b) => b.build === build);
       if (!entry) return;
+      setSdeBusy(true);
       try {
         const { engine: cmp } = await loadSdeEngine(entry, defaultStorageProvider);
+        setCachedSdeBuilds((prev) => new Set(prev).add(build));
         setCompareBuild(build);
         setCompareEngine(cmp);
         showToast(`Comparing against SDE ${entry.label}`);
       } catch (e) {
         showToast(`Compare SDE failed: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setSdeBusy(false);
       }
     },
-    [manifest, showToast],
+    [effectiveManifest, showToast],
+  );
+
+  // Manually download & preprocess an older Fuzzwork SDE locally in WebAssembly
+  const handleInstallOlderSde = useCallback(
+    async (entry: HistoricalSdeCatalogEntry) => {
+      setOlderSdeBusyId(entry.id);
+      setOlderSdeError(null);
+      setOlderSdeProgress({ stage: 'Starting download…', pct: 2 });
+      setSdeBusy(true);
+      try {
+        // Ensure we have the latest Tranquility effect categories for legacy .csv.bz2 dumps
+        let fallbackCats = effectCategoriesRef.current;
+        if (!fallbackCats && manifest && manifest.builds.length > 0) {
+          try {
+            const { engine: latestEng } = await loadSdeEngine(
+              manifest.builds[0],
+              defaultStorageProvider,
+            );
+            fallbackCats = latestEng.export_effect_categories_json();
+            effectCategoriesRef.current = fallbackCats;
+          } catch {
+            // Fall back to heuristic categories in Rust compiler
+          }
+        }
+
+        const { manifestEntry, engine: compiledEngine } = await downloadAndCompileFuzzworkSde(
+          entry,
+          defaultStorageProvider,
+          fallbackCats,
+          (stage, pct) => setOlderSdeProgress({ stage, pct }),
+        );
+
+        setCustomSdeEntries((prev) => [
+          manifestEntry,
+          ...prev.filter((c) => c.build !== manifestEntry.build),
+        ]);
+        setCachedSdeBuilds((prev) => new Set(prev).add(manifestEntry.build));
+        setActiveBuild(manifestEntry.build);
+        setEngine(compiledEngine);
+        setShips(compiledEngine.list_ships() as ItemSummary[]);
+        setMarketTree(compiledEngine.get_market_tree() as MarketGroupNode[]);
+        if (compareBuild === manifestEntry.build) {
+          setCompareBuild(null);
+          setCompareEngine(null);
+        }
+        setShowOlderSdeModal(false);
+        setOlderSdeProgress(null);
+        showToast(
+          `Compiled & switched to SDE ${manifestEntry.release_date} (${Math.round(manifestEntry.size_bytes / 1024)} KB cached)`,
+        );
+      } catch (e) {
+        setOlderSdeError(e instanceof Error ? e.message : String(e));
+        setOlderSdeProgress(null);
+      } finally {
+        setOlderSdeBusyId(null);
+        setSdeBusy(false);
+      }
+    },
+    [manifest, compareBuild, showToast],
+  );
+
+  const handleRemoveCustomSde = useCallback(
+    async (build: number) => {
+      evictCachedEngine(build);
+      await defaultStorageProvider.deleteCachedSde(build).catch(() => {});
+      setCustomSdeEntries((prev) => prev.filter((c) => c.build !== build));
+      setCachedSdeBuilds((prev) => {
+        const next = new Set(prev);
+        next.delete(build);
+        return next;
+      });
+      if (compareBuild === build) {
+        setCompareBuild(null);
+        setCompareEngine(null);
+      }
+      if (activeBuild === build && manifest && manifest.builds.length > 0) {
+        handleSelectSdeBuild(manifest.latest_build);
+      }
+      showToast('Removed cached older SDE from IndexedDB');
+    },
+    [activeBuild, compareBuild, manifest, handleSelectSdeBuild, showToast],
   );
 
   const activeFit = useMemo(
@@ -1706,9 +1869,11 @@ export function App() {
       <TopToolbar
         fit={activeFit}
         stats={stats}
-        manifest={manifest}
+        manifest={effectiveManifest}
         activeBuild={activeBuild}
         compareBuild={compareBuild}
+        sdeBusy={sdeBusy}
+        cachedSdeBuilds={cachedSdeBuilds}
         calcTimeMs={calcTimeMs}
         esiSession={esiSession}
         cloudSession={cloudSession}
@@ -1717,6 +1882,10 @@ export function App() {
         onChangeSkillProfile={(profile) => updateActiveFit((f) => ({ ...f, skills: profile }))}
         onSelectSdeBuild={handleSelectSdeBuild}
         onSelectCompareBuild={handleSelectCompareBuild}
+        onOpenOlderSde={() => {
+          setOlderSdeError(null);
+          setShowOlderSdeModal(true);
+        }}
         onOpenImport={() => setShowImportModal(true)}
         onOpenShare={handleOpenShare}
         onOpenCompareFits={() => setShowCompareFitsModal(true)}
@@ -2259,6 +2428,24 @@ export function App() {
           onImportFittings={handleEsiImportFittings}
           onDisconnect={handleEsiDisconnect}
           onClose={() => setShowLocalEsiModal(false)}
+        />
+      )}
+
+      {showOlderSdeModal && (
+        <OlderSdeModal
+          catalog={historicalCatalog}
+          prebuiltBuilds={manifest?.builds ?? []}
+          customBuilds={customSdeEntries}
+          activeBuild={activeBuild}
+          compareBuild={compareBuild}
+          busyEntryId={olderSdeBusyId}
+          progress={olderSdeProgress}
+          error={olderSdeError}
+          onInstallEntry={handleInstallOlderSde}
+          onSelectBuild={handleSelectSdeBuild}
+          onCompareBuild={(b) => handleSelectCompareBuild(b)}
+          onRemoveCustomBuild={handleRemoveCustomSde}
+          onClose={() => setShowOlderSdeModal(false)}
         />
       )}
 

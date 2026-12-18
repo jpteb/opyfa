@@ -239,7 +239,13 @@ pub fn compile_jsonl_zip(zip_path: &Path, label_override: Option<String>) -> Res
             .unwrap_or(&meta.release_date)
             .to_string();
     })?;
-    let label = label_override.unwrap_or_else(|| format!("Tranquility {build}"));
+    let label = label_override.unwrap_or_else(|| {
+        if !release_date.is_empty() {
+            format!("Tranquility {release_date}")
+        } else {
+            format!("Tranquility {build}")
+        }
+    });
 
     let allowed_cats: HashSet<u32> = categories::FITTING_CATEGORIES.iter().copied().collect();
     let mut numeric = SdeNumericData::default();

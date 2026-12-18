@@ -265,6 +265,45 @@ impl SdeBundle {
         Self::from_postcard_bytes(&raw)
     }
 
+    /// Serialize this bundle to gzip-compressed `postcard` bytes (pure-Rust, WASM-compatible).
+    pub fn to_gzip_bytes(&self) -> Result<Vec<u8>, SdeError> {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let raw = self.to_postcard_bytes()?;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(&raw)
+            .map_err(|e| SdeError::Decompress(e.to_string()))?;
+        encoder
+            .finish()
+            .map_err(|e| SdeError::Decompress(e.to_string()))
+    }
+
+    /// Decompress a gzip-compressed `postcard` bundle and deserialize.
+    pub fn from_gzip_bytes(bytes: &[u8]) -> Result<Self, SdeError> {
+        use flate2::read::GzDecoder;
+
+        let mut decoder = GzDecoder::new(bytes);
+        let mut raw = Vec::new();
+        decoder
+            .read_to_end(&mut raw)
+            .map_err(|e| SdeError::Decompress(e.to_string()))?;
+        Self::from_postcard_bytes(&raw)
+    }
+
+    /// Auto-detect Zstd (`.bin.zst`), Gzip (`.bin.gz`), or raw `postcard` bundle bytes.
+    pub fn from_bytes_auto(bytes: &[u8]) -> Result<Self, SdeError> {
+        if bytes.len() >= 4 && bytes[0..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+            Self::from_zstd_bytes(bytes)
+        } else if bytes.len() >= 2 && bytes[0..2] == [0x1F, 0x8B] {
+            Self::from_gzip_bytes(bytes)
+        } else {
+            Self::from_postcard_bytes(bytes)
+        }
+    }
+
     /// Resolve a type name by ID, falling back to `"Type #<id>"`.
     pub fn type_name(&self, type_id: u32) -> String {
         self.strings

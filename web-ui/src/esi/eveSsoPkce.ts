@@ -348,7 +348,7 @@ export async function fetchCharacterFittings(
         drones.push({
           type_id: item.type_id,
           quantity: item.quantity,
-          active_count: Math.min(5, item.quantity),
+          active_count: 0,
         });
       } else if (slot === 'Cargo') {
         cargo.push({ type_id: item.type_id, quantity: item.quantity });

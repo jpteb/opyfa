@@ -104,6 +104,7 @@ mod tests {
         assert_eq!(parsed.ship_type_id, 587);
         assert_eq!(parsed.modules.len(), 4);
         assert_eq!(parsed.drones.len(), 1);
+        assert_eq!(parsed.drones[0].active_count, 0);
     }
 
     #[test]

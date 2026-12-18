@@ -70,7 +70,7 @@ pub fn parse_eft(input: &str, sde: &SdeBundle) -> Result<(FitState, Vec<String>)
                     fit.drones.push(FittedDrone {
                         type_id: tid,
                         quantity: qty,
-                        active_count: qty.min(5),
+                        active_count: 0,
                     });
                 } else if rec.category_id == categories::FIGHTER {
                     fit.fighters.push(FittedFighter {
@@ -123,7 +123,7 @@ pub fn parse_eft(input: &str, sde: &SdeBundle) -> Result<(FitState, Vec<String>)
                 fit.drones.push(FittedDrone {
                     type_id,
                     quantity: 1,
-                    active_count: 1,
+                    active_count: 0,
                 });
             }
             SlotType::High | SlotType::Mid | SlotType::Low | SlotType::Rig | SlotType::Subsystem => {

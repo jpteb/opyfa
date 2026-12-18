@@ -7,10 +7,13 @@ description = "Pure Rust EVE Online Dogma calculation engine and compact SDE run
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
 ruzstd.workspace = true
+flate2.workspace = true
+csv.workspace = true
+bzip2-rs.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 zstd.workspace = true
