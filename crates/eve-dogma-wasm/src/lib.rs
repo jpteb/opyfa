@@ -51,6 +51,8 @@ struct ItemSummaryJs {
     uses_launcher_hardpoint: bool,
     rig_size: Option<u32>,
     max_group_fitted: Option<u32>,
+    fits_to_ship_type: Option<u32>,
+    subsystem_slot: Option<u32>,
     cpu: f64,
     power: f64,
     calibration: f64,
@@ -666,6 +668,14 @@ impl WasmDogmaEngine {
             .base_attr(type_id, attrs::MAX_GROUP_FITTED)
             .filter(|v| *v > 0.0)
             .map(|v| v.round() as u32);
+        let fits_to_ship_type = sde
+            .base_attr(type_id, attrs::FITS_TO_SHIP_TYPE)
+            .filter(|v| *v > 0.0)
+            .map(|v| v.round() as u32);
+        let subsystem_slot = sde
+            .base_attr(type_id, attrs::SUBSYSTEM_SLOT)
+            .filter(|v| *v > 0.0)
+            .map(|v| v.round() as u32);
         ItemSummaryJs {
             type_id,
             name: sde.type_name(type_id),
@@ -684,6 +694,8 @@ impl WasmDogmaEngine {
             uses_launcher_hardpoint: sde.has_effect(type_id, effects::LAUNCHER_FITTED),
             rig_size,
             max_group_fitted,
+            fits_to_ship_type,
+            subsystem_slot,
             cpu: sde.base_attr(type_id, attrs::CPU).unwrap_or(0.0),
             power: sde.base_attr(type_id, attrs::POWER).unwrap_or(0.0),
             calibration: sde.base_attr(type_id, attrs::UPGRADE_COST).unwrap_or(0.0),

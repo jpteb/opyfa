@@ -166,7 +166,6 @@ export function createStarterFits(): FitLibrary {
       mod(2048, 'Low', 'Online'), // Damage Control II
       mod(22291, 'Low', 'Online'), // Ballistic Control System II
       mod(22291, 'Low', 'Online'),
-      mod(1541, 'Low', 'Online'), // Power Diagnostic System II
       mod(31408, 'Rig', 'Online'), // Medium Semiconductor Memory Cell I
       mod(31408, 'Rig', 'Online'),
     ],
@@ -179,7 +178,7 @@ export function createStarterFits(): FitLibrary {
   };
 
   return {
-    version: 2,
+    version: 3,
     folders: ['PVP/Frigates', 'PVP/Cruisers', 'PVE/Strategic Cruisers'],
     fits: [rifter, caracal, vexor, vedmak, tengu],
   };

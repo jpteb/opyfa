@@ -414,10 +414,37 @@ impl SdeBundle {
 
     /// Find meta variants sharing the same `variation_parent_type_id` (or self as parent),
     /// ordered like Pyfa (T1 -> Meta -> T2 -> Storyline -> Faction -> Deadspace -> Officer).
+    /// For T3 Subsystems, returns all published subsystems for the same ship & subsystem slot.
     pub fn meta_variants(&self, type_id: u32) -> Vec<u32> {
         let Some(rec) = self.numeric.types.get(&type_id) else {
             return Vec::new();
         };
+        if rec.category_id == categories::SUBSYSTEM {
+            let hull = self.base_attr(type_id, attrs::FITS_TO_SHIP_TYPE);
+            let sub_slot = self.base_attr(type_id, attrs::SUBSYSTEM_SLOT);
+            if let (Some(h), Some(s)) = (hull, sub_slot) {
+                let mut subs: Vec<(String, u32)> = self
+                    .numeric
+                    .types
+                    .values()
+                    .filter(|t| {
+                        t.published
+                            && t.category_id == categories::SUBSYSTEM
+                            && self
+                                .base_attr(t.type_id, attrs::FITS_TO_SHIP_TYPE)
+                                .map(|v| (v - h).abs() < 0.01)
+                                .unwrap_or(false)
+                            && self
+                                .base_attr(t.type_id, attrs::SUBSYSTEM_SLOT)
+                                .map(|v| (v - s).abs() < 0.01)
+                                .unwrap_or(false)
+                    })
+                    .map(|t| (self.type_name(t.type_id), t.type_id))
+                    .collect();
+                subs.sort_by(|a, b| a.0.cmp(&b.0));
+                return subs.into_iter().map(|(_, tid)| tid).collect();
+            }
+        }
         let parent = rec.variation_parent_type_id.unwrap_or(type_id);
         let mut variants: Vec<(u8, f64, String, u32)> = self
             .numeric

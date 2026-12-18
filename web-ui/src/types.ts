@@ -112,6 +112,8 @@ export interface ItemSummary {
   uses_launcher_hardpoint: boolean;
   rig_size: number | null;
   max_group_fitted: number | null;
+  fits_to_ship_type: number | null;
+  subsystem_slot: number | null;
   cpu: number;
   power: number;
   calibration: number;

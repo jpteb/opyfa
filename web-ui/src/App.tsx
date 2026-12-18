@@ -192,16 +192,16 @@ export function App() {
         setShips(loadedEngine.list_ships() as ItemSummary[]);
         setMarketTree(loadedEngine.get_market_tree() as MarketGroupNode[]);
 
-        // Migrate v1 sample starter fits cleanly to v2 real Tranquility starter fits
+        // Migrate older starter fits cleanly to v3 real Tranquility starter fits
         const starter = createStarterFits();
         const starterIds = new Set(starter.fits.map((f) => f.id));
         let initialLib: FitLibrary;
         if (!savedLib || savedLib.fits.length === 0) {
           initialLib = starter;
-        } else if ((savedLib.version ?? 1) < 2) {
+        } else if ((savedLib.version ?? 1) < starter.version) {
           const customUserFits = savedLib.fits.filter((f) => !starterIds.has(f.id));
           initialLib = {
-            version: 2,
+            version: starter.version,
             folders: Array.from(new Set([...starter.folders, ...savedLib.folders])).sort(),
             fits: [...starter.fits, ...customUserFits],
           };
@@ -520,6 +520,14 @@ export function App() {
       if (!fitStats || !item.slot) return { remaining: 1 };
       const f = fitStats.fitting;
 
+      if (item.fits_to_ship_type && item.fits_to_ship_type !== fit.ship_type_id) {
+        const reqShip = getItemInfo(item.fits_to_ship_type)?.name ?? `Ship #${item.fits_to_ship_type}`;
+        return {
+          remaining: 0,
+          reason: `${item.name} only fits on ${reqShip}`,
+        };
+      }
+
       let slotsRemaining = Infinity;
       let slotLabel = '';
       let slotsTotal = 0;
@@ -552,6 +560,18 @@ export function App() {
           break;
         default:
           return { remaining: 1 };
+      }
+
+      if (item.slot === 'Subsystem' && item.subsystem_slot != null) {
+        const occupied = fit.modules.some(
+          (m) => m.slot === 'Subsystem' && getItemInfo(m.type_id)?.subsystem_slot === item.subsystem_slot,
+        );
+        if (occupied) {
+          return {
+            remaining: 0,
+            reason: `${item.group_name || 'Subsystem'} slot is already filled`,
+          };
+        }
       }
 
       slotsRemaining = Math.max(0, slotsTotal - slotsUsed);
@@ -655,6 +675,33 @@ export function App() {
         return;
       }
 
+      // For T3 Subsystems: verify ship compatibility first, then auto-swap if same subsystem slot is occupied
+      if (item.slot === 'Subsystem') {
+        if (item.fits_to_ship_type && item.fits_to_ship_type !== activeFit.ship_type_id) {
+          const reqShip =
+            getItemInfo(item.fits_to_ship_type)?.name ?? `Ship #${item.fits_to_ship_type}`;
+          showToast(`${item.name} only fits on ${reqShip}`);
+          return;
+        }
+        if (item.subsystem_slot != null) {
+          const existingIdx = activeFit.modules.findIndex(
+            (m) =>
+              m.slot === 'Subsystem' &&
+              getItemInfo(m.type_id)?.subsystem_slot === item.subsystem_slot,
+          );
+          if (existingIdx >= 0) {
+            updateActiveFit((fit) => ({
+              ...fit,
+              modules: fit.modules.map((m, i) =>
+                i === existingIdx ? { ...m, type_id: item.type_id, state: 'Online' } : m,
+              ),
+            }));
+            showToast(`Swapped ${item.group_name || 'Subsystem'} → ${item.name}`);
+            return;
+          }
+        }
+      }
+
       const cap = checkFitCapacity(activeFit, stats, item);
       if (cap.remaining <= 0) {
         showToast(cap.reason ?? 'Cannot fit module: slot limit reached');
@@ -677,7 +724,7 @@ export function App() {
         ],
       }));
     },
-    [activeFit, stats, checkFitCapacity, updateActiveFit, getCompatibleCharges, showToast],
+    [activeFit, stats, checkFitCapacity, getItemInfo, updateActiveFit, getCompatibleCharges, showToast],
   );
 
   const handleCycleModuleState = useCallback(

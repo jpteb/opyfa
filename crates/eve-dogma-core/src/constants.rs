@@ -45,6 +45,7 @@ pub mod groups {
     pub const MISSILE_LAUNCHER_TORPEDO: u32 = 508;
     pub const MISSILE_LAUNCHER_ROCKET: u32 = 507;
     pub const REACTIVE_ARMOR_HARDENER: u32 = 1150;
+    pub const STRATEGIC_CRUISER: u32 = 963;
 }
 
 /// Well-known EVE Dogma Attribute IDs (CCP SDE IDs).
@@ -78,6 +79,12 @@ pub mod attrs {
     pub const MAX_GROUP_FITTED: u32 = 1544;
     pub const MAX_SUBSYSTEMS: u32 = 1367;
     pub const SUBSYSTEM_SLOT: u32 = 1366;
+    pub const TURRET_HARDPOINT_MODIFIER: u32 = 1368;
+    pub const LAUNCHER_HARDPOINT_MODIFIER: u32 = 1369;
+    pub const HI_SLOT_MODIFIER: u32 = 1374;
+    pub const MED_SLOT_MODIFIER: u32 = 1375;
+    pub const LOW_SLOT_MODIFIER: u32 = 1376;
+    pub const FITS_TO_SHIP_TYPE: u32 = 1380;
     pub const META_LEVEL: u32 = 633;
 
     // Capacitor
@@ -191,6 +198,8 @@ pub mod effects {
     pub const SKILL_EFFECT: u32 = 132;
     pub const RIG_SLOT: u32 = 2663;
     pub const SUBSYSTEM: u32 = 3772;
+    pub const HARDPOINT_MODIFIER_EFFECT: u32 = 3773;
+    pub const SLOT_MODIFIER: u32 = 3774;
     pub const ADAPTIVE_ARMOR_HARDENER: u32 = 4928;
 
     // Effect categories in CCP SDE

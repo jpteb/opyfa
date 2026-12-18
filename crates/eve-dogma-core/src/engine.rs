@@ -456,6 +456,48 @@ impl DogmaEngine {
                     continue;
                 }
 
+                if effect.modifiers.is_empty() {
+                    // CCP hardcodes T3 subsystem slot/hardpoint modifiers in the game engine
+                    // rather than serializing them in dogmaEffects.modifierInfo.
+                    if effect_id == effects::SLOT_MODIFIER {
+                        for (src_attr, dst_attr) in [
+                            (attrs::HI_SLOT_MODIFIER, attrs::HI_SLOTS),
+                            (attrs::MED_SLOT_MODIFIER, attrs::MED_SLOTS),
+                            (attrs::LOW_SLOT_MODIFIER, attrs::LOW_SLOTS),
+                        ] {
+                            let v = source.attr(&self.sde, src_attr);
+                            if v.abs() > 1e-9 {
+                                pending.push(PendingModifier {
+                                    target: NodeId::Ship,
+                                    modified_attr: dst_attr,
+                                    op: ModifierOp::ModAdd,
+                                    value: v,
+                                    stacking_exempt: true,
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                    if effect_id == effects::HARDPOINT_MODIFIER_EFFECT {
+                        for (src_attr, dst_attr) in [
+                            (attrs::TURRET_HARDPOINT_MODIFIER, attrs::TURRET_SLOTS_LEFT),
+                            (attrs::LAUNCHER_HARDPOINT_MODIFIER, attrs::LAUNCHER_SLOTS_LEFT),
+                        ] {
+                            let v = source.attr(&self.sde, src_attr);
+                            if v.abs() > 1e-9 {
+                                pending.push(PendingModifier {
+                                    target: NodeId::Ship,
+                                    modified_attr: dst_attr,
+                                    op: ModifierOp::ModAdd,
+                                    value: v,
+                                    stacking_exempt: true,
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                }
+
                 for m in &effect.modifiers {
                     let mut mod_val = source.attr(&self.sde, m.modifying_attribute_id);
                     if is_skill
@@ -829,6 +871,18 @@ impl DogmaEngine {
         let ship = &nodes[&NodeId::Ship];
         let char_node = &nodes[&NodeId::Char];
 
+        // Strategic Cruisers still carry legacy maxSubSystems=5 in CCP's SDE even though
+        // modern EVE Online has exactly 4 subsystem slots (Core, Defensive, Offensive, Propulsion).
+        let raw_subsystems = ship
+            .attr(&self.sde, attrs::MAX_SUBSYSTEMS)
+            .round()
+            .max(0.0) as u32;
+        let subsystem_slots_total = if ship.group_id == groups::STRATEGIC_CRUISER {
+            raw_subsystems.min(4)
+        } else {
+            raw_subsystems
+        };
+
         // --- Fitting Resources ---
         let mut fitting = FittingResources {
             cpu_output: ship.attr(&self.sde, attrs::CPU_OUTPUT),
@@ -838,10 +892,7 @@ impl DogmaEngine {
             mid_slots_total: ship.attr(&self.sde, attrs::MED_SLOTS).round().max(0.0) as u32,
             low_slots_total: ship.attr(&self.sde, attrs::LOW_SLOTS).round().max(0.0) as u32,
             rig_slots_total: ship.attr(&self.sde, attrs::RIG_SLOTS).round().max(0.0) as u32,
-            subsystem_slots_total: ship
-                .attr(&self.sde, attrs::MAX_SUBSYSTEMS)
-                .round()
-                .max(0.0) as u32,
+            subsystem_slots_total,
             turret_hardpoints_total: ship
                 .attr(&self.sde, attrs::TURRET_SLOTS_LEFT)
                 .round()
