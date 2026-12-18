@@ -1,0 +1,74 @@
+{
+  "id": "11_missing_type_degradation",
+  "description": "Caracal with Revenant-only Thukker Compact Shield Extender (85001) evaluated on Equinox 22.01 SDE",
+  "sde_build": 2548210,
+  "fit": {
+    "id": "",
+    "name": "Cross-Patch Caracal",
+    "ship_type_id": 621,
+    "folder": "",
+    "tags": [],
+    "modules": [
+      {
+        "type_id": 2410,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 27361
+      },
+      {
+        "type_id": 2410,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 27361
+      },
+      {
+        "type_id": 85001,
+        "slot": "Mid",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3841,
+        "slot": "Mid",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2048,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      }
+    ],
+    "drones": [],
+    "implants": [],
+    "boosters": [],
+    "cargo": [],
+    "skills": {
+      "name": "All V",
+      "default_level": 5
+    },
+    "damage_profile": {
+      "em": 0.25,
+      "thermal": 0.25,
+      "kinetic": 0.25,
+      "explosive": 0.25
+    }
+  },
+  "expected": {
+    "cpu_used": 145.0,
+    "cpu_output": 425.0,
+    "power_used": 221.0,
+    "power_output": 843.75,
+    "total_dps": 76.45464689941018,
+    "total_volley": 239.8,
+    "total_ehp": 12459.399611620252,
+    "shield_ehp": 7389.162561576354,
+    "armor_ehp": 1960.7843137254902,
+    "hull_ehp": 3109.452736318408,
+    "max_velocity_ms": 300.0,
+    "align_time_s": 6.550240856291484,
+    "cap_stable": true,
+    "missing_type_warnings": 1
+  }
+}

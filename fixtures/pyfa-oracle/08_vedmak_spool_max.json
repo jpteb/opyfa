@@ -1,0 +1,125 @@
+{
+  "id": "08_vedmak_spool_max",
+  "description": "Triglavian Vedmak at 100% spool with Entropic Radiation Sinks, implants, and Exile booster",
+  "sde_build": 2710450,
+  "fit": {
+    "id": "",
+    "name": "Max-Spool Vedmak",
+    "ship_type_id": 47270,
+    "folder": "",
+    "tags": [],
+    "modules": [
+      {
+        "type_id": 47281,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 47911,
+        "spool_factor": 1.0
+      },
+      {
+        "type_id": 5945,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3244,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2032,
+        "slot": "Mid",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2048,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 47908,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 47908,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 11269,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3530,
+        "slot": "Low",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2605,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31065,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      }
+    ],
+    "drones": [],
+    "implants": [
+      {
+        "type_id": 20499,
+        "active": true
+      },
+      {
+        "type_id": 13255,
+        "active": true
+      }
+    ],
+    "boosters": [
+      {
+        "type_id": 9944,
+        "active": true
+      }
+    ],
+    "cargo": [],
+    "skills": {
+      "name": "All V",
+      "default_level": 5
+    },
+    "damage_profile": {
+      "em": 0.25,
+      "thermal": 0.25,
+      "kinetic": 0.25,
+      "explosive": 0.25
+    }
+  },
+  "expected": {
+    "cpu_used": 323.0,
+    "cpu_output": 481.25,
+    "power_used": 602.0,
+    "power_output": 1225.0,
+    "total_dps": 886.0766300815158,
+    "total_volley": 1660.4185827351898,
+    "total_ehp": 12345.461913251962,
+    "shield_ehp": 2167.487684729064,
+    "armor_ehp": 5663.048855388572,
+    "hull_ehp": 4514.925373134328,
+    "max_velocity_ms": 2039.6465392945545,
+    "align_time_s": 6.707891117472013,
+    "cap_stable": false,
+    "missing_type_warnings": 0
+  }
+}

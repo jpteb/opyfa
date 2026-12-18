@@ -1,0 +1,950 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CenterPane } from './components/CenterPane';
+import { LeftPane } from './components/LeftPane';
+import {
+  ImportFitModal,
+  MutateModuleModal,
+  ShareFitModal,
+  ZipImportModal,
+} from './components/Modals';
+import { RightPane } from './components/RightPane';
+import { TopToolbar } from './components/TopToolbar';
+import { createStarterFits } from './data/starterFits';
+import { fetchSdeManifest, loadSdeEngine, type WasmDogmaEngine } from './engine/wasmClient';
+import { defaultStorageProvider } from './storage/StorageProvider';
+import type {
+  DamageProfile,
+  FitLibrary,
+  FitState,
+  ItemSummary,
+  ModuleState,
+  SdeManifest,
+  ShareHashResult,
+  ShipStats,
+  StatsDelta,
+  ZipImportResult,
+} from './types';
+
+type MobileTab = 'browse' | 'fit' | 'stats';
+
+function makeId(): string {
+  return `fit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function App() {
+  const [manifest, setManifest] = useState<SdeManifest | null>(null);
+  const [activeBuild, setActiveBuild] = useState<number | null>(null);
+  const [compareBuild, setCompareBuild] = useState<number | null>(null);
+  const [engine, setEngine] = useState<WasmDogmaEngine | null>(null);
+  const [compareEngine, setCompareEngine] = useState<WasmDogmaEngine | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [loadingMsg, setLoadingMsg] = useState<string>('Loading SDE & WASM engine...');
+
+  const [library, setLibrary] = useState<FitLibrary>(() => createStarterFits());
+  const [activeFitId, setActiveFitId] = useState<string | null>(null);
+  const [selectedModuleIndex, setSelectedModuleIndex] = useState<number | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [slotFilter, setSlotFilter] = useState('All');
+  const [ships, setShips] = useState<ItemSummary[]>([]);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Desktop resizable pane widths
+  const [leftWidth, setLeftWidth] = useState(280);
+  const [rightWidth, setRightWidth] = useState(310);
+
+  // Mobile active tab (< 1024px)
+  const [mobileTab, setMobileTab] = useState<MobileTab>('fit');
+
+  // Modals
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [shareModalData, setShareModalData] = useState<{
+    result: ShareHashResult;
+    fullUrl: string;
+  } | null>(null);
+  const [zipImportData, setZipImportData] = useState<ZipImportResult | null>(null);
+  const [mutateModuleIndex, setMutateModuleIndex] = useState<number | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const toastTimer = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  // Boot: load manifest, active SDE, WASM engine, IndexedDB library, and optional #fit=... URL hash
+  useEffect(() => {
+    let cancelled = false;
+    async function boot() {
+      try {
+        const [mf, savedLib, settings] = await Promise.all([
+          fetchSdeManifest(),
+          defaultStorageProvider.loadLibrary(),
+          defaultStorageProvider.loadSettings(),
+        ]);
+        if (cancelled) return;
+        setManifest(mf);
+
+        const targetBuild =
+          mf.builds.find((b) => b.build === settings.activeSdeBuild)?.build ?? mf.latest_build;
+        const entry = mf.builds.find((b) => b.build === targetBuild) ?? mf.builds[0];
+        if (!entry) throw new Error('sde-manifest.json contains no builds');
+
+        setLoadingMsg(`Loading SDE ${entry.label}...`);
+        const { engine: loadedEngine } = await loadSdeEngine(entry, defaultStorageProvider);
+        if (cancelled) return;
+
+        setActiveBuild(entry.build);
+        setEngine(loadedEngine);
+        setShips(loadedEngine.list_ships() as ItemSummary[]);
+
+        let initialLib = savedLib && savedLib.fits.length > 0 ? savedLib : createStarterFits();
+        let initialFitId =
+          initialLib.fits.find((f) => f.id === settings.activeFitId)?.id ??
+          initialLib.fits[0]?.id ??
+          null;
+
+        // Hydrate shared fit from URL fragment (#fit=...)
+        if (window.location.hash.startsWith('#fit=')) {
+          try {
+            const decoded = loadedEngine.decode_share_hash(window.location.hash) as FitState;
+            decoded.id = makeId();
+            if (!decoded.folder) decoded.folder = 'Shared';
+            initialLib = {
+              ...initialLib,
+              folders: Array.from(new Set([...initialLib.folders, decoded.folder])),
+              fits: [decoded, ...initialLib.fits],
+            };
+            initialFitId = decoded.id;
+            showToast(`Loaded shared fit "${decoded.name}" from URL`);
+          } catch (e) {
+            console.warn('Invalid #fit= fragment:', e);
+          }
+        }
+
+        setLibrary(initialLib);
+        setActiveFitId(initialFitId);
+        setLoadingMsg('');
+      } catch (e) {
+        if (!cancelled) {
+          setBootError(e instanceof Error ? e.message : String(e));
+        }
+      }
+    }
+    boot();
+    return () => {
+      cancelled = true;
+    };
+  }, [showToast]);
+
+  // Persist fit library & settings to IndexedDB on change
+  useEffect(() => {
+    if (!engine) return;
+    defaultStorageProvider.saveLibrary(library).catch(() => {});
+  }, [library, engine]);
+
+  useEffect(() => {
+    if (!activeBuild) return;
+    defaultStorageProvider
+      .saveSettings({ activeSdeBuild: activeBuild, activeFitId: activeFitId ?? undefined })
+      .catch(() => {});
+  }, [activeBuild, activeFitId]);
+
+  // Switch active SDE build
+  const handleSelectSdeBuild = useCallback(
+    async (build: number) => {
+      if (!manifest) return;
+      const entry = manifest.builds.find((b) => b.build === build);
+      if (!entry) return;
+      try {
+        const { engine: nextEngine, fromCache } = await loadSdeEngine(
+          entry,
+          defaultStorageProvider,
+        );
+        setActiveBuild(build);
+        setEngine(nextEngine);
+        setShips(nextEngine.list_ships() as ItemSummary[]);
+        if (compareBuild === build) {
+          setCompareBuild(null);
+          setCompareEngine(null);
+        }
+        showToast(
+          `Switched to SDE ${entry.label} (${fromCache ? 'IndexedDB cache' : 'downloaded'})`,
+        );
+      } catch (e) {
+        showToast(`SDE switch failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [manifest, compareBuild, showToast],
+  );
+
+  // Switch comparison SDE build
+  const handleSelectCompareBuild = useCallback(
+    async (build: number | null) => {
+      if (!build || !manifest) {
+        setCompareBuild(null);
+        setCompareEngine(null);
+        return;
+      }
+      const entry = manifest.builds.find((b) => b.build === build);
+      if (!entry) return;
+      try {
+        const { engine: cmp } = await loadSdeEngine(entry, defaultStorageProvider);
+        setCompareBuild(build);
+        setCompareEngine(cmp);
+        showToast(`Comparing against SDE ${entry.label}`);
+      } catch (e) {
+        showToast(`Compare SDE failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [manifest, showToast],
+  );
+
+  const activeFit = useMemo(
+    () => library.fits.find((f) => f.id === activeFitId) ?? null,
+    [library.fits, activeFitId],
+  );
+
+  const updateActiveFit = useCallback(
+    (updater: (fit: FitState) => FitState) => {
+      if (!activeFitId) return;
+      setLibrary((prev) => ({
+        ...prev,
+        fits: prev.fits.map((f) => (f.id === activeFitId ? updater(f) : f)),
+      }));
+    },
+    [activeFitId],
+  );
+
+  // Real-time WASM calculation + optional cross-version diff
+  const { stats, delta, calcTimeMs } = useMemo<{
+    stats: ShipStats | null;
+    delta: StatsDelta | null;
+    calcTimeMs: number | null;
+  }>(() => {
+    if (!engine || !activeFit) return { stats: null, delta: null, calcTimeMs: null };
+    const t0 = performance.now();
+    try {
+      const computed = engine.calculate_fit(activeFit) as ShipStats;
+      const cmpDelta = compareEngine
+        ? (engine.compare_fit_vs(compareEngine, activeFit) as StatsDelta)
+        : null;
+      return { stats: computed, delta: cmpDelta, calcTimeMs: performance.now() - t0 };
+    } catch (e) {
+      console.error('Calculation error:', e);
+      return { stats: null, delta: null, calcTimeMs: null };
+    }
+  }, [engine, compareEngine, activeFit]);
+
+  // Market item search via WASM
+  const marketItems = useMemo<ItemSummary[]>(() => {
+    if (!engine) return [];
+    return engine.search_items(
+      searchQuery,
+      slotFilter === 'All' ? undefined : slotFilter,
+      150,
+    ) as ItemSummary[];
+  }, [engine, searchQuery, slotFilter]);
+
+  const getItemInfo = useCallback(
+    (typeId: number): ItemSummary | null => {
+      if (!engine) return null;
+      return (engine.get_item(typeId) as ItemSummary | null) ?? null;
+    },
+    [engine],
+  );
+
+  const getShipName = useCallback(
+    (typeId: number): string => {
+      return getItemInfo(typeId)?.name ?? `Hull #${typeId}`;
+    },
+    [getItemInfo],
+  );
+
+  const getMetaVariants = useCallback(
+    (typeId: number): ItemSummary[] => {
+      if (!engine) return [];
+      return engine.get_meta_variants(typeId) as ItemSummary[];
+    },
+    [engine],
+  );
+
+  const getCompatibleCharges = useCallback(
+    (typeId: number): ItemSummary[] => {
+      if (!engine) return [];
+      return engine.get_compatible_charges(typeId) as ItemSummary[];
+    },
+    [engine],
+  );
+
+  // Fit mutations
+  const handleAddItemToFit = useCallback(
+    (item: ItemSummary) => {
+      if (!activeFit || !item.slot) return;
+      if (item.slot === 'Drone') {
+        updateActiveFit((fit) => {
+          const existing = fit.drones.findIndex((d) => d.type_id === item.type_id);
+          if (existing >= 0) {
+            const next = [...fit.drones];
+            next[existing] = {
+              ...next[existing],
+              quantity: next[existing].quantity + 1,
+              active_count: Math.min(5, next[existing].active_count + 1),
+            };
+            return { ...fit, drones: next };
+          }
+          return {
+            ...fit,
+            drones: [...fit.drones, { type_id: item.type_id, quantity: 5, active_count: 5 }],
+          };
+        });
+        showToast(`Added ${item.name} to drone bay`);
+        return;
+      }
+      if (item.slot === 'Implant') {
+        updateActiveFit((fit) => ({
+          ...fit,
+          implants: [...fit.implants, { type_id: item.type_id, active: true }],
+        }));
+        return;
+      }
+      if (item.slot === 'Booster') {
+        updateActiveFit((fit) => ({
+          ...fit,
+          boosters: [...fit.boosters, { type_id: item.type_id, active: true }],
+        }));
+        return;
+      }
+      const compatible = getCompatibleCharges(item.type_id);
+      updateActiveFit((fit) => ({
+        ...fit,
+        modules: [
+          ...fit.modules,
+          {
+            type_id: item.type_id,
+            slot: item.slot!,
+            state: item.is_active ? 'Active' : 'Online',
+            charge_type_id: compatible[0]?.type_id ?? null,
+            mutaplasmid_overrides: {},
+            spool_factor: item.type_id === 47281 ? 1.0 : null,
+          },
+        ],
+      }));
+    },
+    [activeFit, updateActiveFit, getCompatibleCharges, showToast],
+  );
+
+  const handleCycleModuleState = useCallback(
+    (idx: number, shiftKey: boolean) => {
+      if (!activeFit) return;
+      const mod = activeFit.modules[idx];
+      if (!mod) return;
+      const info = getItemInfo(mod.type_id);
+      let nextState: ModuleState;
+
+      if (shiftKey && info?.is_overheatable) {
+        nextState = mod.state === 'Overheated' ? 'Active' : 'Overheated';
+      } else {
+        const states: ModuleState[] = ['Offline', 'Online'];
+        if (info?.is_active) states.push('Active');
+        if (info?.is_overheatable) states.push('Overheated');
+        const curPos = states.indexOf(mod.state);
+        nextState = states[(curPos + 1) % states.length];
+      }
+
+      updateActiveFit((fit) => ({
+        ...fit,
+        modules: fit.modules.map((m, i) => (i === idx ? { ...m, state: nextState } : m)),
+      }));
+    },
+    [activeFit, getItemInfo, updateActiveFit],
+  );
+
+  const handleSetModuleState = useCallback(
+    (idx: number, state: ModuleState) => {
+      updateActiveFit((fit) => ({
+        ...fit,
+        modules: fit.modules.map((m, i) => (i === idx ? { ...m, state } : m)),
+      }));
+    },
+    [updateActiveFit],
+  );
+
+  const handleRemoveModule = useCallback(
+    (idx: number) => {
+      updateActiveFit((fit) => ({
+        ...fit,
+        modules: fit.modules.filter((_, i) => i !== idx),
+      }));
+      setSelectedModuleIndex((cur) => (cur === idx ? null : cur !== null && cur > idx ? cur - 1 : cur));
+    },
+    [updateActiveFit],
+  );
+
+  // Import EFT or DNA text
+  const handleImportText = useCallback(
+    (raw: string): string | null => {
+      if (!engine) return 'Engine not initialized';
+      const trimmed = raw.trim();
+      try {
+        let imported: FitState;
+        let warnings: string[] = [];
+        if (trimmed.startsWith('[')) {
+          const res = engine.parse_eft(trimmed) as { fit: FitState; warnings: string[] };
+          imported = res.fit;
+          warnings = res.warnings;
+        } else {
+          imported = engine.parse_dna(trimmed) as FitState;
+        }
+        imported.id = makeId();
+        imported.folder = imported.folder || 'Imported';
+        setLibrary((prev) => ({
+          ...prev,
+          folders: Array.from(new Set([...prev.folders, imported.folder])),
+          fits: [imported, ...prev.fits],
+        }));
+        setActiveFitId(imported.id);
+        setMobileTab('fit');
+        showToast(
+          warnings.length > 0
+            ? `Imported "${imported.name}" (${warnings.length} warnings)`
+            : `Imported "${imported.name}"`,
+        );
+        return null;
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+    },
+    [engine, showToast],
+  );
+
+  const handleCopyEft = useCallback(() => {
+    if (!engine || !activeFit) return;
+    const eft = engine.export_eft(activeFit);
+    navigator.clipboard?.writeText(eft).catch(() => {});
+    showToast(`Copied "${activeFit.name}" EFT to clipboard`);
+  }, [engine, activeFit, showToast]);
+
+  const handleCopyDna = useCallback(() => {
+    if (!engine || !activeFit) return;
+    const dna = engine.export_dna(activeFit);
+    navigator.clipboard?.writeText(dna).catch(() => {});
+    showToast('Copied EVE DNA string');
+  }, [engine, activeFit, showToast]);
+
+  const handleOpenShare = useCallback(() => {
+    if (!engine || !activeFit) return;
+    const baseUrl = `${window.location.origin}${window.location.pathname}`;
+    const result = engine.encode_share_hash(activeFit, baseUrl.length) as ShareHashResult;
+    const fullUrl = `${baseUrl}${result.hash}`;
+    window.history.replaceState(null, '', result.hash);
+    setShareModalData({ result, fullUrl });
+  }, [engine, activeFit]);
+
+  // Portable .zip library export & import
+  const handleExportZip = useCallback(() => {
+    if (!engine) return;
+    try {
+      const bytes = engine.export_library_zip(library);
+      const blob = new Blob([new Uint8Array(bytes)], { type: 'application/zip' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `opyfa-fits-${new Date().toISOString().slice(0, 10)}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${library.fits.length} fits to .zip`);
+    } catch (e) {
+      showToast(`ZIP export failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [engine, library, showToast]);
+
+  const handleImportZipFile = useCallback(
+    async (file: File) => {
+      if (!engine) return;
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const res = engine.import_library_zip(bytes) as ZipImportResult;
+        setZipImportData(res);
+      } catch (e) {
+        showToast(`ZIP import failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [engine, showToast],
+  );
+
+  const handleConfirmZipImport = useCallback(
+    (mode: 'merge_skip' | 'merge_rename' | 'replace') => {
+      if (!zipImportData) return;
+      const incoming = zipImportData.library;
+      setLibrary((prev) => {
+        const ensureIds = (fits: FitState[]) =>
+          fits.map((f) => ({ ...f, id: f.id || makeId() }));
+        if (mode === 'replace') {
+          const replaced = { ...incoming, fits: ensureIds(incoming.fits) };
+          setActiveFitId(replaced.fits[0]?.id ?? null);
+          return replaced;
+        }
+        const existingKeys = new Set(
+          prev.fits.map((f) => `${f.folder}|${f.ship_type_id}|${f.name.toLowerCase()}`),
+        );
+        const mergedFits = [...prev.fits];
+        for (const rawFit of incoming.fits) {
+          const fit = { ...rawFit, id: makeId() };
+          const key = `${fit.folder}|${fit.ship_type_id}|${fit.name.toLowerCase()}`;
+          if (existingKeys.has(key)) {
+            if (mode === 'merge_skip') continue;
+            fit.name = `${fit.name} (Imported)`;
+          }
+          existingKeys.add(`${fit.folder}|${fit.ship_type_id}|${fit.name.toLowerCase()}`);
+          mergedFits.push(fit);
+        }
+        return {
+          version: 1,
+          folders: Array.from(new Set([...prev.folders, ...incoming.folders])).sort(),
+          fits: mergedFits,
+        };
+      });
+      showToast(`Imported ${incoming.fits.length} fits (${mode.replace('_', ' ')})`);
+      setZipImportData(null);
+    },
+    [zipImportData, showToast],
+  );
+
+  // Global keyboard shortcuts (Ctrl+K / '/', Del, Ctrl+C, Ctrl+V)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (!isEditing && e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (!isEditing && (e.key === 'Delete' || e.key === 'Backspace') && selectedModuleIndex !== null) {
+        e.preventDefault();
+        handleRemoveModule(selectedModuleIndex);
+        return;
+      }
+
+      if (!isEditing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        const selection = window.getSelection()?.toString();
+        if (!selection && activeFit) {
+          e.preventDefault();
+          handleCopyEft();
+        }
+      }
+    };
+
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      const text = e.clipboardData?.getData('text/plain');
+      if (text && (text.trim().startsWith('[') || text.includes('::'))) {
+        e.preventDefault();
+        handleImportText(text);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [selectedModuleIndex, activeFit, handleRemoveModule, handleCopyEft, handleImportText]);
+
+  // Resizable desktop splitters
+  const startDragLeft = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = leftWidth;
+    const onMove = (ev: MouseEvent) => {
+      setLeftWidth(Math.min(440, Math.max(210, startW + (ev.clientX - startX))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startDragRight = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = rightWidth;
+    const onMove = (ev: MouseEvent) => {
+      setRightWidth(Math.min(460, Math.max(250, startW - (ev.clientX - startX))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  if (bootError) {
+    return (
+      <div className="boot-screen">
+        <h2>Failed to initialize opyfa</h2>
+        <p className="mono text-danger">{bootError}</p>
+      </div>
+    );
+  }
+
+  if (!engine) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-spinner" />
+        <p className="mono muted">{loadingMsg}</p>
+      </div>
+    );
+  }
+
+  const cpuPct = stats && stats.fitting.cpu_output > 0 ? (stats.fitting.cpu_used / stats.fitting.cpu_output) * 100 : 0;
+  const pgPct = stats && stats.fitting.power_output > 0 ? (stats.fitting.power_used / stats.fitting.power_output) * 100 : 0;
+
+  return (
+    <div
+      className="app-shell"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        const file = e.dataTransfer.files?.[0];
+        if (file && file.name.toLowerCase().endsWith('.zip')) {
+          e.preventDefault();
+          handleImportZipFile(file);
+        }
+      }}
+    >
+      <TopToolbar
+        fit={activeFit}
+        stats={stats}
+        manifest={manifest}
+        activeBuild={activeBuild}
+        compareBuild={compareBuild}
+        calcTimeMs={calcTimeMs}
+        onRenameFit={(name) => updateActiveFit((f) => ({ ...f, name }))}
+        onChangeSkillLevel={(level) =>
+          updateActiveFit((f) => ({
+            ...f,
+            skills: { ...f.skills, name: `All ${level === 5 ? 'V' : level === 4 ? 'IV' : level}`, default_level: level },
+          }))
+        }
+        onSelectSdeBuild={handleSelectSdeBuild}
+        onSelectCompareBuild={handleSelectCompareBuild}
+        onOpenImport={() => setShowImportModal(true)}
+        onOpenShare={handleOpenShare}
+        onCopyEft={handleCopyEft}
+        onExportZip={handleExportZip}
+        onImportZipFile={handleImportZipFile}
+      />
+
+      {/* Mobile Persistent Pinned Vitals Header (< 1024px) */}
+      {stats && (
+        <div className="mobile-vitals-bar" aria-label="Pinned Ship Vitals">
+          <div className="vital-bars">
+            <div className="vital-mini">
+              <span className="muted">CPU</span>
+              <div className="bar-track">
+                <div
+                  className={`bar-fill ${cpuPct > 100 ? 'fill-danger' : 'fill-ok'}`}
+                  style={{ width: `${Math.min(100, cpuPct)}%` }}
+                />
+              </div>
+            </div>
+            <div className="vital-mini">
+              <span className="muted">PG</span>
+              <div className="bar-track">
+                <div
+                  className={`bar-fill ${pgPct > 100 ? 'fill-danger' : 'fill-ok'}`}
+                  style={{ width: `${Math.min(100, pgPct)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+          <div className="vital-nums mono">
+            <span>{stats.offense.total_dps.toFixed(0)} DPS</span>
+            <span>{(stats.defense.total_ehp / 1000).toFixed(1)}k EHP</span>
+            <span className={stats.capacitor.stable ? 'text-good' : 'text-warn'}>
+              {stats.capacitor.stable
+                ? `${Math.round(stats.capacitor.stable_fraction * 100)}%`
+                : `${Math.round(stats.capacitor.time_to_empty_s ?? 0)}s`}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Main 3-Pane Workspace (Desktop) / Tabbed Single-Pane (Mobile) */}
+      <div className={`workspace mobile-tab-${mobileTab}`}>
+        <div className="pane-slot pane-slot-left" style={{ width: leftWidth }}>
+          <LeftPane
+            library={library}
+            activeFitId={activeFitId}
+            ships={ships}
+            marketItems={marketItems}
+            searchQuery={searchQuery}
+            slotFilter={slotFilter}
+            searchInputRef={searchInputRef}
+            onSearchQueryChange={setSearchQuery}
+            onSlotFilterChange={setSlotFilter}
+            onSelectFit={(id) => {
+              setActiveFitId(id);
+              setSelectedModuleIndex(null);
+              setMobileTab('fit');
+            }}
+            onCreateFitForShip={(ship) => {
+              const newFit: FitState = {
+                id: makeId(),
+                name: `New ${ship.name}`,
+                ship_type_id: ship.type_id,
+                folder: 'Custom',
+                tags: [],
+                modules: [],
+                drones: [],
+                implants: [],
+                boosters: [],
+                cargo: [],
+                skills: { name: 'All V', default_level: 5 },
+                damage_profile: { em: 0.25, thermal: 0.25, kinetic: 0.25, explosive: 0.25 },
+              };
+              setLibrary((prev) => ({
+                ...prev,
+                folders: Array.from(new Set([...prev.folders, 'Custom'])),
+                fits: [newFit, ...prev.fits],
+              }));
+              setActiveFitId(newFit.id);
+              setSelectedModuleIndex(null);
+              setMobileTab('fit');
+              showToast(`Created fit for ${ship.name}`);
+            }}
+            onDuplicateFit={(fit) => {
+              const dup: FitState = {
+                ...structuredClone(fit),
+                id: makeId(),
+                name: `${fit.name} (Copy)`,
+              };
+              setLibrary((prev) => ({ ...prev, fits: [dup, ...prev.fits] }));
+              setActiveFitId(dup.id);
+            }}
+            onDeleteFit={(fitId) => {
+              setLibrary((prev) => {
+                const nextFits = prev.fits.filter((f) => f.id !== fitId);
+                if (activeFitId === fitId) {
+                  setActiveFitId(nextFits[0]?.id ?? null);
+                }
+                return { ...prev, fits: nextFits };
+              });
+            }}
+            onAddItemToFit={handleAddItemToFit}
+            getShipName={getShipName}
+          />
+        </div>
+
+        <div className="splitter" onMouseDown={startDragLeft} role="separator" aria-orientation="vertical" />
+
+        <div className="pane-slot pane-slot-center">
+          <CenterPane
+            fit={activeFit}
+            stats={stats}
+            selectedModuleIndex={selectedModuleIndex}
+            onSelectModule={setSelectedModuleIndex}
+            onCycleModuleState={handleCycleModuleState}
+            onSetModuleState={handleSetModuleState}
+            onChangeModuleCharge={(idx, chargeId) =>
+              updateActiveFit((fit) => ({
+                ...fit,
+                modules: fit.modules.map((m, i) =>
+                  i === idx ? { ...m, charge_type_id: chargeId } : m,
+                ),
+              }))
+            }
+            onChangeSpoolFactor={(idx, factor) =>
+              updateActiveFit((fit) => ({
+                ...fit,
+                modules: fit.modules.map((m, i) =>
+                  i === idx ? { ...m, spool_factor: factor } : m,
+                ),
+              }))
+            }
+            onSwapModuleVariant={(idx, newTypeId) =>
+              updateActiveFit((fit) => ({
+                ...fit,
+                modules: fit.modules.map((m, i) =>
+                  i === idx ? { ...m, type_id: newTypeId } : m,
+                ),
+              }))
+            }
+            onRemoveModule={handleRemoveModule}
+            onOpenMutateModal={(idx) => setMutateModuleIndex(idx)}
+            onUpdateDroneActive={(idx, diff) =>
+              updateActiveFit((fit) => ({
+                ...fit,
+                drones: fit.drones.map((d, i) =>
+                  i === idx
+                    ? {
+                        ...d,
+                        active_count: Math.max(0, Math.min(d.quantity, d.active_count + diff)),
+                      }
+                    : d,
+                ),
+              }))
+            }
+            onRemoveDrone={(idx) =>
+              updateActiveFit((fit) => ({
+                ...fit,
+                drones: fit.drones.filter((_, i) => i !== idx),
+              }))
+            }
+            onToggleImplant={(idx) =>
+              updateActiveFit((fit) => ({
+                ...fit,
+                implants: fit.implants.map((imp, i) =>
+                  i === idx ? { ...imp, active: !imp.active } : imp,
+                ),
+              }))
+            }
+            onRemoveImplant={(idx) =>
+              updateActiveFit((fit) => ({
+                ...fit,
+                implants: fit.implants.filter((_, i) => i !== idx),
+              }))
+            }
+            onToggleBooster={(idx) =>
+              updateActiveFit((fit) => ({
+                ...fit,
+                boosters: fit.boosters.map((b, i) =>
+                  i === idx ? { ...b, active: !b.active } : b,
+                ),
+              }))
+            }
+            onRemoveBooster={(idx) =>
+              updateActiveFit((fit) => ({
+                ...fit,
+                boosters: fit.boosters.filter((_, i) => i !== idx),
+              }))
+            }
+            onDropItem={handleAddItemToFit}
+            getItemInfo={getItemInfo}
+            getMetaVariants={getMetaVariants}
+            getCompatibleCharges={getCompatibleCharges}
+          />
+        </div>
+
+        <div className="splitter" onMouseDown={startDragRight} role="separator" aria-orientation="vertical" />
+
+        <div className="pane-slot pane-slot-right" style={{ width: rightWidth }}>
+          <RightPane
+            stats={stats}
+            delta={delta}
+            damageProfile={
+              activeFit?.damage_profile ?? { em: 0.25, thermal: 0.25, kinetic: 0.25, explosive: 0.25 }
+            }
+            onChangeDamageProfile={(profile: DamageProfile) =>
+              updateActiveFit((fit) => ({ ...fit, damage_profile: profile }))
+            }
+          />
+        </div>
+      </div>
+
+      {/* Mobile Bottom Tab Bar (< 1024px) */}
+      <nav className="mobile-bottom-nav" aria-label="Workspace Tabs">
+        <button
+          type="button"
+          className={mobileTab === 'browse' ? 'active' : ''}
+          onClick={() => setMobileTab('browse')}
+        >
+          Browse
+        </button>
+        <button
+          type="button"
+          className={mobileTab === 'fit' ? 'active' : ''}
+          onClick={() => setMobileTab('fit')}
+        >
+          Fit
+        </button>
+        <button
+          type="button"
+          className={mobileTab === 'stats' ? 'active' : ''}
+          onClick={() => setMobileTab('stats')}
+        >
+          Stats
+        </button>
+      </nav>
+
+      {/* Modals */}
+      {showImportModal && (
+        <ImportFitModal
+          onClose={() => setShowImportModal(false)}
+          onImportText={handleImportText}
+        />
+      )}
+
+      {shareModalData && (
+        <ShareFitModal
+          shareResult={shareModalData.result}
+          fullUrl={shareModalData.fullUrl}
+          onCopyUrl={() => navigator.clipboard?.writeText(shareModalData.fullUrl).catch(() => {})}
+          onCopyEft={handleCopyEft}
+          onCopyDna={handleCopyDna}
+          onClose={() => setShareModalData(null)}
+        />
+      )}
+
+      {zipImportData && (
+        <ZipImportModal
+          result={zipImportData}
+          onConfirm={handleConfirmZipImport}
+          onClose={() => setZipImportData(null)}
+        />
+      )}
+
+      {mutateModuleIndex !== null && activeFit && activeFit.modules[mutateModuleIndex] && (
+        <MutateModuleModal
+          moduleName={
+            getItemInfo(activeFit.modules[mutateModuleIndex].type_id)?.name ??
+            `Module #${activeFit.modules[mutateModuleIndex].type_id}`
+          }
+          module={activeFit.modules[mutateModuleIndex]}
+          baseAttrs={stats?.module_stats[mutateModuleIndex]?.attributes ?? {}}
+          onSave={(overrides) =>
+            updateActiveFit((fit) => ({
+              ...fit,
+              modules: fit.modules.map((m, i) =>
+                i === mutateModuleIndex ? { ...m, mutaplasmid_overrides: overrides } : m,
+              ),
+            }))
+          }
+          onClose={() => setMutateModuleIndex(null)}
+        />
+      )}
+
+      {toast && (
+        <div className="toast-banner" role="status">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

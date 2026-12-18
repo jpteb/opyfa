@@ -1,0 +1,16 @@
+[package]
+name = "eve-dogma-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust EVE Online Dogma calculation engine and compact SDE runtime"
+
+[dependencies]
+serde.workspace = true
+postcard.workspace = true
+thiserror.workspace = true
+ruzstd.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+zstd.workspace = true

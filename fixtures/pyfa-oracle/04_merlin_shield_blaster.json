@@ -1,0 +1,116 @@
+{
+  "id": "04_merlin_shield_blaster",
+  "description": "Caldari Shield Blaster Merlin with Light Ion Blaster II + Void S + MSE + Hardener",
+  "sde_build": 2710450,
+  "fit": {
+    "id": "",
+    "name": "Blaster Merlin",
+    "ship_type_id": 603,
+    "folder": "",
+    "tags": [],
+    "modules": [
+      {
+        "type_id": 3170,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 12625
+      },
+      {
+        "type_id": 3170,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 12625
+      },
+      {
+        "type_id": 3170,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 12625
+      },
+      {
+        "type_id": 5975,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3831,
+        "slot": "Mid",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2281,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3242,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2048,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 10190,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 10190,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31718,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31718,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      }
+    ],
+    "drones": [],
+    "implants": [],
+    "boosters": [],
+    "cargo": [],
+    "skills": {
+      "name": "All V",
+      "default_level": 5
+    },
+    "damage_profile": {
+      "em": 0.25,
+      "thermal": 0.25,
+      "kinetic": 0.25,
+      "explosive": 0.25
+    }
+  },
+  "expected": {
+    "cpu_used": 234.0,
+    "cpu_output": 206.25,
+    "power_used": 70.0,
+    "power_output": 56.25,
+    "total_dps": 148.6319187920812,
+    "total_volley": 226.2985425322582,
+    "total_ehp": 7815.242081315657,
+    "shield_ehp": 6029.7658676129295,
+    "armor_ehp": 697.1677559912854,
+    "hull_ehp": 1088.3084577114428,
+    "max_velocity_ms": 895.2240566037736,
+    "align_time_s": 5.868703891005915,
+    "cap_stable": false,
+    "missing_type_warnings": 0
+  }
+}

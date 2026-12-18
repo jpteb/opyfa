@@ -1,0 +1,17 @@
+[package]
+name = "eve-dogma-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Thin wasm-bindgen wrapper exposing eve-dogma-core and eve-fit-formats to JS/TS"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+eve-dogma-core = { path = "../eve-dogma-core" }
+eve-fit-formats = { path = "../eve-fit-formats" }
+wasm-bindgen.workspace = true
+js-sys = "0.3"
+serde.workspace = true
+serde_json.workspace = true

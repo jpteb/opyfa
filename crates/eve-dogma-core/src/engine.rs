@@ -1,0 +1,1238 @@
+//! Multi-pass EVE Online Dogma calculation engine.
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::cap_sim::{simulate_capacitor, CapConsumer};
+use crate::constants::{attrs, categories, effects, groups};
+use crate::fit::{FitState, ModuleState, SlotType};
+use crate::sde::{ModifierDomain, ModifierFunc, ModifierOp, SdeBundle};
+use crate::stats::{
+    DefenseStats, DroneStats, FitWarning, FittingResources, LayerStats, ModuleComputedStats,
+    NavigationStats, OffenseStats, ResistanceProfile, ShipStats, TargetingStats,
+};
+
+const STACKING_CONSTANT: f64 = 2.67;
+
+/// Internal identifier for a simulation node inside a single fit evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum NodeId {
+    Char,
+    Ship,
+    Skill(u32),
+    Module(usize),
+    Charge(usize),
+    Drone(usize),
+    Implant(usize),
+    Booster(usize),
+}
+
+#[derive(Debug, Clone)]
+struct ItemNode {
+    id: NodeId,
+    type_id: u32,
+    group_id: u32,
+    category_id: u32,
+    state: ModuleState,
+    base_attrs: HashMap<u32, f64>,
+    attrs: HashMap<u32, f64>,
+    required_skills: Vec<u32>,
+    paired_node: Option<NodeId>,
+}
+
+impl ItemNode {
+    fn attr(&self, sde: &SdeBundle, attr_id: u32) -> f64 {
+        if let Some(&v) = self.attrs.get(&attr_id) {
+            return v;
+        }
+        if let Some(&v) = self.base_attrs.get(&attr_id) {
+            return v;
+        }
+        sde.numeric
+            .dogma_attributes
+            .get(&attr_id)
+            .map(|a| a.default_value)
+            .unwrap_or(0.0)
+    }
+
+    fn reset_to_base(&mut self) {
+        self.attrs = self.base_attrs.clone();
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingModifier {
+    target: NodeId,
+    modified_attr: u32,
+    op: ModifierOp,
+    value: f64,
+    stacking_exempt: bool,
+}
+
+/// Stateless-per-calculation Dogma solver holding an immutable `SdeBundle` in memory.
+pub struct DogmaEngine {
+    sde: SdeBundle,
+}
+
+impl DogmaEngine {
+    pub fn new(sde: SdeBundle) -> Self {
+        Self { sde }
+    }
+
+    pub fn sde(&self) -> &SdeBundle {
+        &self.sde
+    }
+
+    /// Evaluate a `FitState` against the loaded SDE bundle and return a full `ShipStats` snapshot.
+    pub fn calculate(&self, fit: &FitState) -> ShipStats {
+        let mut warnings = Vec::new();
+
+        // Check hull existence (missing-type graceful degradation)
+        let Some(ship_rec) = self.sde.numeric.types.get(&fit.ship_type_id) else {
+            warnings.push(FitWarning::MissingHull {
+                type_id: fit.ship_type_id,
+                message: format!(
+                    "Ship hull type_id {} does not exist in SDE build {} ({})",
+                    fit.ship_type_id, self.sde.build, self.sde.label
+                ),
+            });
+            return ShipStats {
+                sde_build: self.sde.build,
+                sde_label: self.sde.label.clone(),
+                ship_type_id: fit.ship_type_id,
+                ship_name: format!("Unknown Hull #{}", fit.ship_type_id),
+                fitting: FittingResources::default(),
+                offense: OffenseStats::default(),
+                defense: DefenseStats::default(),
+                capacitor: Default::default(),
+                targeting: TargetingStats::default(),
+                navigation: NavigationStats::default(),
+                drones: DroneStats::default(),
+                module_stats: fit
+                    .modules
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| ModuleComputedStats {
+                        module_index: i,
+                        type_id: m.type_id,
+                        available: false,
+                        ..Default::default()
+                    })
+                    .collect(),
+                warnings,
+            };
+        };
+
+        // 1. Build simulation node graph
+        let mut nodes: HashMap<NodeId, ItemNode> = HashMap::new();
+
+        // Character node
+        let mut char_base = HashMap::new();
+        char_base.insert(attrs::MAX_ACTIVE_DRONES, 0.0);
+        char_base.insert(attrs::MAX_LOCKED_TARGETS, 2.0);
+        nodes.insert(
+            NodeId::Char,
+            ItemNode {
+                id: NodeId::Char,
+                type_id: 1373,
+                group_id: 1,
+                category_id: 1,
+                state: ModuleState::Online,
+                base_attrs: char_base.clone(),
+                attrs: char_base,
+                required_skills: Vec::new(),
+                paired_node: None,
+            },
+        );
+
+        // Ship hull node
+        let ship_node = self.make_node(
+            NodeId::Ship,
+            ship_rec.type_id,
+            ModuleState::Online,
+            None,
+            None,
+        );
+        nodes.insert(NodeId::Ship, ship_node);
+
+        // Skill nodes (all skill types in SDE initialized from SkillProfile)
+        for t in self.sde.numeric.types.values() {
+            if t.category_id == categories::SKILL {
+                let lvl = fit.skills.level_for(t.type_id) as f64;
+                let mut node = self.make_node(
+                    NodeId::Skill(t.type_id),
+                    t.type_id,
+                    ModuleState::Online,
+                    None,
+                    None,
+                );
+                node.base_attrs.insert(attrs::SKILL_LEVEL, lvl);
+                node.attrs.insert(attrs::SKILL_LEVEL, lvl);
+                nodes.insert(NodeId::Skill(t.type_id), node);
+            }
+        }
+
+        // Track module availability for graceful degradation
+        let mut module_available = vec![false; fit.modules.len()];
+
+        // Fitted modules & paired charges
+        for (idx, m) in fit.modules.iter().enumerate() {
+            if !self.sde.numeric.types.contains_key(&m.type_id) {
+                warnings.push(FitWarning::MissingType {
+                    type_id: m.type_id,
+                    slot: m.slot,
+                    index: idx,
+                    message: format!(
+                        "Module type_id {} is unavailable in SDE {} ({})",
+                        m.type_id, self.sde.build, self.sde.label
+                    ),
+                });
+                continue;
+            }
+            module_available[idx] = true;
+
+            let charge_node_id = m.charge_type_id.and_then(|cid| {
+                if self.sde.numeric.types.contains_key(&cid) {
+                    Some(NodeId::Charge(idx))
+                } else {
+                    warnings.push(FitWarning::MissingType {
+                        type_id: cid,
+                        slot: m.slot,
+                        index: idx,
+                        message: format!(
+                            "Charge type_id {} is unavailable in SDE {} ({})",
+                            cid, self.sde.build, self.sde.label
+                        ),
+                    });
+                    None
+                }
+            });
+
+            let mod_node = self.make_node(
+                NodeId::Module(idx),
+                m.type_id,
+                m.state,
+                Some(&m.mutaplasmid_overrides),
+                charge_node_id,
+            );
+            nodes.insert(NodeId::Module(idx), mod_node);
+
+            if let (Some(cid), Some(cnid)) = (m.charge_type_id, charge_node_id) {
+                let charge_node =
+                    self.make_node(cnid, cid, m.state, None, Some(NodeId::Module(idx)));
+                nodes.insert(cnid, charge_node);
+            }
+        }
+
+        // Drones
+        for (idx, d) in fit.drones.iter().enumerate() {
+            if !self.sde.numeric.types.contains_key(&d.type_id) {
+                warnings.push(FitWarning::MissingType {
+                    type_id: d.type_id,
+                    slot: SlotType::Drone,
+                    index: idx,
+                    message: format!(
+                        "Drone type_id {} is unavailable in SDE {} ({})",
+                        d.type_id, self.sde.build, self.sde.label
+                    ),
+                });
+                continue;
+            }
+            let st = if d.active_count > 0 {
+                ModuleState::Active
+            } else {
+                ModuleState::Offline
+            };
+            let drone_node = self.make_node(NodeId::Drone(idx), d.type_id, st, None, None);
+            nodes.insert(NodeId::Drone(idx), drone_node);
+        }
+
+        // Implants
+        for (idx, imp) in fit.implants.iter().enumerate() {
+            if !self.sde.numeric.types.contains_key(&imp.type_id) {
+                warnings.push(FitWarning::MissingType {
+                    type_id: imp.type_id,
+                    slot: SlotType::Implant,
+                    index: idx,
+                    message: format!(
+                        "Implant type_id {} is unavailable in SDE {} ({})",
+                        imp.type_id, self.sde.build, self.sde.label
+                    ),
+                });
+                continue;
+            }
+            let st = if imp.active {
+                ModuleState::Online
+            } else {
+                ModuleState::Offline
+            };
+            let node = self.make_node(NodeId::Implant(idx), imp.type_id, st, None, None);
+            nodes.insert(NodeId::Implant(idx), node);
+        }
+
+        // Boosters
+        for (idx, bst) in fit.boosters.iter().enumerate() {
+            if !self.sde.numeric.types.contains_key(&bst.type_id) {
+                warnings.push(FitWarning::MissingType {
+                    type_id: bst.type_id,
+                    slot: SlotType::Booster,
+                    index: idx,
+                    message: format!(
+                        "Booster type_id {} is unavailable in SDE {} ({})",
+                        bst.type_id, self.sde.build, self.sde.label
+                    ),
+                });
+                continue;
+            }
+            let st = if bst.active {
+                ModuleState::Online
+            } else {
+                ModuleState::Offline
+            };
+            let node = self.make_node(NodeId::Booster(idx), bst.type_id, st, None, None);
+            nodes.insert(NodeId::Booster(idx), node);
+        }
+
+        // 2. Multi-pass Dogma modifier solver
+        // Pass 1 resolves skill/implant/booster/hull/charge modifiers onto modules & skills;
+        // Pass 2 re-evaluates all modifiers using Pass 1's updated source values (so e.g.
+        // skills boosting a module's resistance bonus or overload boosting a hardener
+        // propagate accurately into the final ship attributes).
+        for _pass in 0..2 {
+            let pending = self.collect_modifiers(&nodes);
+            for node in nodes.values_mut() {
+                node.reset_to_base();
+            }
+            self.apply_modifiers(&mut nodes, pending);
+        }
+
+        // 3. Special iterative effects
+        // 3a. Propulsion module velocity boost: maxVelocity *= 1 + (speedFactor/100) * (speedBoostFactor / shipMass)
+        self.apply_propulsion_modules(&mut nodes);
+
+        // 3b. Reactive Armor Hardener convergence against incoming damage profile
+        self.apply_reactive_armor_hardener(&mut nodes, fit);
+
+        // 4. Aggregate ShipStats
+        self.collect_ship_stats(fit, &nodes, &module_available, warnings)
+    }
+
+    fn make_node(
+        &self,
+        id: NodeId,
+        type_id: u32,
+        state: ModuleState,
+        mutaplasmid: Option<&BTreeMap<u32, f64>>,
+        paired_node: Option<NodeId>,
+    ) -> ItemNode {
+        let rec = &self.sde.numeric.types[&type_id];
+        let mut base_attrs = HashMap::new();
+        base_attrs.insert(attrs::MASS, rec.mass);
+        base_attrs.insert(attrs::CAPACITY, rec.capacity);
+
+        if let Some(td) = self.sde.numeric.type_dogma.get(&type_id) {
+            for &(aid, val) in &td.attributes {
+                base_attrs.insert(aid, val);
+            }
+        }
+
+        if let Some(overrides) = mutaplasmid {
+            for (&aid, &val) in overrides {
+                base_attrs.insert(aid, val);
+            }
+        }
+
+        let mut required_skills = Vec::new();
+        for skill_attr in [
+            attrs::REQUIRED_SKILL_1,
+            attrs::REQUIRED_SKILL_2,
+            attrs::REQUIRED_SKILL_3,
+        ] {
+            if let Some(&sid) = base_attrs.get(&skill_attr) {
+                if sid > 0.0 {
+                    required_skills.push(sid as u32);
+                }
+            }
+        }
+
+        ItemNode {
+            id,
+            type_id,
+            group_id: rec.group_id,
+            category_id: rec.category_id,
+            state,
+            attrs: base_attrs.clone(),
+            base_attrs,
+            required_skills,
+            paired_node,
+        }
+    }
+
+    fn effect_is_active_for_state(effect_category: u32, state: ModuleState) -> bool {
+        match state {
+            ModuleState::Offline => false,
+            ModuleState::Online => matches!(
+                effect_category,
+                effects::CAT_PASSIVE | effects::CAT_ONLINE | effects::CAT_SYSTEM
+            ),
+            ModuleState::Active => matches!(
+                effect_category,
+                effects::CAT_PASSIVE
+                    | effects::CAT_ONLINE
+                    | effects::CAT_SYSTEM
+                    | effects::CAT_ACTIVE
+                    | effects::CAT_TARGET
+                    | effects::CAT_AREA
+            ),
+            ModuleState::Overheated => matches!(
+                effect_category,
+                effects::CAT_PASSIVE
+                    | effects::CAT_ONLINE
+                    | effects::CAT_SYSTEM
+                    | effects::CAT_ACTIVE
+                    | effects::CAT_TARGET
+                    | effects::CAT_AREA
+                    | effects::CAT_OVERLOAD
+            ),
+        }
+    }
+
+    fn collect_modifiers(&self, nodes: &HashMap<NodeId, ItemNode>) -> Vec<PendingModifier> {
+        let mut pending = Vec::new();
+
+        for source in nodes.values() {
+            if source.state == ModuleState::Offline {
+                continue;
+            }
+            let Some(td) = self.sde.numeric.type_dogma.get(&source.type_id) else {
+                continue;
+            };
+
+            let stacking_exempt =
+                categories::STACKING_EXEMPT_CATEGORIES.contains(&source.category_id);
+
+            // Skills scale their modifying attributes by skillLevel (attr 280) when the
+            // effect isn't directly using attr 280. In CCP SDE, skill effects multiply by
+            // skillLevel via a pre-step or store per-level bonuses on the skill attribute.
+            // To handle both CCP raw per-level attributes and direct skillLevel attributes cleanly:
+            let skill_level_mult = if source.category_id == categories::SKILL {
+                source.attr(&self.sde, attrs::SKILL_LEVEL)
+            } else {
+                1.0
+            };
+
+            if source.category_id == categories::SKILL && skill_level_mult <= 0.0 {
+                continue;
+            }
+
+            for &(effect_id, _) in &td.effects {
+                let Some(effect) = self.sde.numeric.dogma_effects.get(&effect_id) else {
+                    continue;
+                };
+                if !Self::effect_is_active_for_state(effect.effect_category, source.state) {
+                    continue;
+                }
+
+                for m in &effect.modifiers {
+                    let mut mod_val = source.attr(&self.sde, m.modifying_attribute_id);
+                    if source.category_id == categories::SKILL
+                        && m.modifying_attribute_id != attrs::SKILL_LEVEL
+                    {
+                        mod_val *= skill_level_mult;
+                    }
+
+                    // Determine target nodes based on domain + func
+                    let targets = self.resolve_modifier_targets(source, m.domain, m.func, m.group_id, m.skill_type_id, nodes);
+                    for target in targets {
+                        pending.push(PendingModifier {
+                            target,
+                            modified_attr: m.modified_attribute_id,
+                            op: m.operation,
+                            value: mod_val,
+                            stacking_exempt,
+                        });
+                    }
+                }
+            }
+        }
+
+        pending
+    }
+
+    fn resolve_modifier_targets(
+        &self,
+        source: &ItemNode,
+        domain: ModifierDomain,
+        func: ModifierFunc,
+        group_id: Option<u32>,
+        skill_type_id: Option<u32>,
+        nodes: &HashMap<NodeId, ItemNode>,
+    ) -> Vec<NodeId> {
+        match func {
+            ModifierFunc::ItemModifier => match domain {
+                ModifierDomain::Item => vec![source.id],
+                ModifierDomain::Ship => vec![NodeId::Ship],
+                ModifierDomain::Char => vec![NodeId::Char],
+                ModifierDomain::Other => source.paired_node.into_iter().collect(),
+                ModifierDomain::Target | ModifierDomain::Structure => Vec::new(),
+            },
+            ModifierFunc::LocationModifier => match domain {
+                ModifierDomain::Ship => nodes
+                    .values()
+                    .filter(|n| matches!(n.id, NodeId::Module(_) | NodeId::Charge(_)))
+                    .map(|n| n.id)
+                    .collect(),
+                ModifierDomain::Char => nodes
+                    .values()
+                    .filter(|n| matches!(n.id, NodeId::Ship | NodeId::Drone(_)))
+                    .map(|n| n.id)
+                    .collect(),
+                _ => Vec::new(),
+            },
+            ModifierFunc::LocationGroupModifier => {
+                let Some(gid) = group_id else {
+                    return Vec::new();
+                };
+                match domain {
+                    ModifierDomain::Ship => nodes
+                        .values()
+                        .filter(|n| {
+                            matches!(n.id, NodeId::Module(_) | NodeId::Charge(_))
+                                && n.group_id == gid
+                        })
+                        .map(|n| n.id)
+                        .collect(),
+                    ModifierDomain::Char => nodes
+                        .values()
+                        .filter(|n| {
+                            matches!(n.id, NodeId::Ship | NodeId::Drone(_)) && n.group_id == gid
+                        })
+                        .map(|n| n.id)
+                        .collect(),
+                    _ => Vec::new(),
+                }
+            }
+            ModifierFunc::LocationRequiredSkillModifier => {
+                let Some(sid) = skill_type_id else {
+                    return Vec::new();
+                };
+                match domain {
+                    ModifierDomain::Ship => nodes
+                        .values()
+                        .filter(|n| {
+                            matches!(n.id, NodeId::Module(_) | NodeId::Charge(_))
+                                && n.required_skills.contains(&sid)
+                        })
+                        .map(|n| n.id)
+                        .collect(),
+                    ModifierDomain::Char => nodes
+                        .values()
+                        .filter(|n| {
+                            matches!(n.id, NodeId::Ship | NodeId::Drone(_))
+                                && n.required_skills.contains(&sid)
+                        })
+                        .map(|n| n.id)
+                        .collect(),
+                    _ => Vec::new(),
+                }
+            }
+            ModifierFunc::OwnerRequiredSkillModifier => {
+                let Some(sid) = skill_type_id else {
+                    return Vec::new();
+                };
+                nodes
+                    .values()
+                    .filter(|n| {
+                        matches!(
+                            n.id,
+                            NodeId::Ship
+                                | NodeId::Module(_)
+                                | NodeId::Charge(_)
+                                | NodeId::Drone(_)
+                        ) && n.required_skills.contains(&sid)
+                    })
+                    .map(|n| n.id)
+                    .collect()
+            }
+        }
+    }
+
+    fn apply_modifiers(&self, nodes: &mut HashMap<NodeId, ItemNode>, pending: Vec<PendingModifier>) {
+        // Group modifiers by (target NodeId, modified_attr)
+        let mut grouped: HashMap<(NodeId, u32), Vec<PendingModifier>> = HashMap::new();
+        for m in pending {
+            grouped.entry((m.target, m.modified_attr)).or_default().push(m);
+        }
+
+        for ((target_id, attr_id), mods) in grouped {
+            let Some(node) = nodes.get(&target_id) else {
+                continue;
+            };
+            let mut val = node.attr(&self.sde, attr_id);
+            let stackable = self
+                .sde
+                .numeric
+                .dogma_attributes
+                .get(&attr_id)
+                .map(|a| a.stackable)
+                .unwrap_or(true);
+
+            // Strict EVE operation order:
+            // 1. PreAssign
+            for m in mods.iter().filter(|m| m.op == ModifierOp::PreAssign) {
+                val = m.value;
+            }
+            // 2. PreMul
+            for m in mods.iter().filter(|m| m.op == ModifierOp::PreMul) {
+                val *= m.value;
+            }
+            // 3. PreDiv
+            for m in mods.iter().filter(|m| m.op == ModifierOp::PreDiv) {
+                if m.value.abs() > 1e-12 {
+                    val /= m.value;
+                }
+            }
+            // 4. ModAdd
+            for m in mods.iter().filter(|m| m.op == ModifierOp::ModAdd) {
+                val += m.value;
+            }
+            // 5. ModSub
+            for m in mods.iter().filter(|m| m.op == ModifierOp::ModSub) {
+                val -= m.value;
+            }
+
+            // 6. PostMul / PostDiv / PostPercent (with EVE stacking penalty if !stackable)
+            let mut exempt_factors = Vec::new();
+            let mut penalized_pos = Vec::new(); // factor > 1.0
+            let mut penalized_neg = Vec::new(); // factor < 1.0
+
+            for m in mods.iter().filter(|m| m.op.is_stacking_candidate()) {
+                let factor = match m.op {
+                    ModifierOp::PostMul => m.value,
+                    ModifierOp::PostDiv => {
+                        if m.value.abs() > 1e-12 {
+                            1.0 / m.value
+                        } else {
+                            1.0
+                        }
+                    }
+                    ModifierOp::PostPercent => 1.0 + m.value / 100.0,
+                    _ => 1.0,
+                };
+
+                if (factor - 1.0).abs() < 1e-12 {
+                    continue;
+                }
+
+                if stackable || m.stacking_exempt {
+                    exempt_factors.push(factor);
+                } else if factor > 1.0 {
+                    penalized_pos.push(factor);
+                } else {
+                    penalized_neg.push(factor);
+                }
+            }
+
+            for f in exempt_factors {
+                val *= f;
+            }
+
+            // Sort positive factors descending (strongest bonus first)
+            penalized_pos.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+            for (n, f) in penalized_pos.into_iter().enumerate() {
+                let eff = (-((n as f64) / STACKING_CONSTANT).powi(2)).exp();
+                val *= 1.0 + (f - 1.0) * eff;
+            }
+
+            // Sort negative factors ascending (strongest reduction / lowest factor first)
+            penalized_neg.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            for (n, f) in penalized_neg.into_iter().enumerate() {
+                let eff = (-((n as f64) / STACKING_CONSTANT).powi(2)).exp();
+                val *= 1.0 + (f - 1.0) * eff;
+            }
+
+            // 7. PostAssign
+            for m in mods.iter().filter(|m| m.op == ModifierOp::PostAssign) {
+                val = m.value;
+            }
+
+            if let Some(node_mut) = nodes.get_mut(&target_id) {
+                node_mut.attrs.insert(attr_id, val);
+            }
+        }
+    }
+
+    fn apply_propulsion_modules(&self, nodes: &mut HashMap<NodeId, ItemNode>) {
+        // EVE AB / MWD formula:
+        // If an active module has speedFactor (20) and speedBoostFactor (567),
+        // it adds massAddition (796) to ship mass, sigRadiusBonus (554) to sig radius,
+        // and boosts maxVelocity by factor = 1 + (speedFactor / 100) * (speedBoostFactor / ship_mass).
+        const SPEED_BOOST_FACTOR: u32 = 567;
+        let mut total_mass_add = 0.0;
+        let mut prop_boosts: Vec<(f64, f64)> = Vec::new();
+
+        for node in nodes.values() {
+            if !matches!(node.id, NodeId::Module(_)) || !node.state.is_active_or_higher() {
+                continue;
+            }
+            let sf = node.attr(&self.sde, attrs::SPEED_FACTOR);
+            let sbf = node.attr(&self.sde, SPEED_BOOST_FACTOR);
+            if sf > 0.0 && sbf > 0.0 {
+                total_mass_add += node.attr(&self.sde, attrs::MASS_ADDITION);
+                prop_boosts.push((sf, sbf));
+            }
+        }
+
+        if prop_boosts.is_empty() {
+            return;
+        }
+
+        if let Some(ship) = nodes.get_mut(&NodeId::Ship) {
+            let mut ship_mass = ship.attr(&self.sde, attrs::MASS);
+            // Only add mass if not already added via a Dogma ModAdd modifier
+            let base_mass = ship
+                .base_attrs
+                .get(&attrs::MASS)
+                .copied()
+                .unwrap_or(ship_mass);
+            if (ship_mass - base_mass).abs() < 1.0 && total_mass_add > 0.0 {
+                ship_mass += total_mass_add;
+                ship.attrs.insert(attrs::MASS, ship_mass);
+            }
+
+            if ship_mass > 0.0 {
+                let mut vel = ship.attr(&self.sde, attrs::MAX_VELOCITY);
+                for (sf, sbf) in prop_boosts {
+                    vel *= 1.0 + (sf / 100.0) * (sbf / ship_mass);
+                }
+                ship.attrs.insert(attrs::MAX_VELOCITY, vel);
+            }
+        }
+    }
+
+    fn apply_reactive_armor_hardener(&self, nodes: &mut HashMap<NodeId, ItemNode>, fit: &FitState) {
+        let mut rah_shift = None;
+        for node in nodes.values() {
+            if matches!(node.id, NodeId::Module(_))
+                && node.state.is_active_or_higher()
+                && (node.group_id == groups::REACTIVE_ARMOR_HARDENER
+                    || self.sde.has_effect(node.type_id, effects::ADAPTIVE_ARMOR_HARDENER))
+            {
+                let shift = node.attr(&self.sde, attrs::RESISTANCE_SHIFT_AMOUNT);
+                rah_shift = Some(if shift > 0.0 { shift / 100.0 } else { 0.06 });
+                break;
+            }
+        }
+        let Some(shift_step) = rah_shift else {
+            return;
+        };
+
+        // Total RAH resistance pool is 60% (starts at 15% each: resonance 0.85)
+        let dmg = fit.damage_profile.normalized();
+        let mut rah_res = [0.15_f64; 4]; // EM, Therm, Kin, Exp
+
+        let ship_base_res = {
+            let ship = &nodes[&NodeId::Ship];
+            [
+                ship.attr(&self.sde, attrs::ARMOR_EM_DAMAGE_RESONANCE),
+                ship.attr(&self.sde, attrs::ARMOR_THERMAL_DAMAGE_RESONANCE),
+                ship.attr(&self.sde, attrs::ARMOR_KINETIC_DAMAGE_RESONANCE),
+                ship.attr(&self.sde, attrs::ARMOR_EXPLOSIVE_DAMAGE_RESONANCE),
+            ]
+        };
+
+        // Iteratively converge RAH resistance pool toward highest incoming effective damage
+        for _ in 0..40 {
+            let mut taken = [0.0_f64; 4];
+            for i in 0..4 {
+                taken[i] = dmg[i] * ship_base_res[i] * (1.0 - rah_res[i]);
+            }
+            let max_taken = taken.iter().copied().fold(0.0_f64, f64::max);
+            if max_taken <= 1e-9 {
+                break;
+            }
+            // Shift from types taking below-average damage into types taking above-average damage
+            let avg = taken.iter().sum::<f64>() / 4.0;
+            let mut pool = 0.0;
+            let mut gainers = Vec::new();
+            for i in 0..4 {
+                if taken[i] < avg - 1e-6 && rah_res[i] > 0.0 {
+                    let take = rah_res[i].min(shift_step * 0.5);
+                    rah_res[i] -= take;
+                    pool += take;
+                } else if taken[i] > avg + 1e-6 {
+                    gainers.push(i);
+                }
+            }
+            if gainers.is_empty() || pool <= 1e-9 {
+                break;
+            }
+            let share = pool / gainers.len() as f64;
+            for i in gainers {
+                rah_res[i] = (rah_res[i] + share).min(0.60);
+            }
+        }
+
+        // Apply converged RAH resonances to Ship armor resonances
+        if let Some(ship) = nodes.get_mut(&NodeId::Ship) {
+            let attr_ids = [
+                attrs::ARMOR_EM_DAMAGE_RESONANCE,
+                attrs::ARMOR_THERMAL_DAMAGE_RESONANCE,
+                attrs::ARMOR_KINETIC_DAMAGE_RESONANCE,
+                attrs::ARMOR_EXPLOSIVE_DAMAGE_RESONANCE,
+            ];
+            for i in 0..4 {
+                let current = ship.attr(&self.sde, attr_ids[i]);
+                ship.attrs.insert(attr_ids[i], current * (1.0 - rah_res[i]));
+            }
+        }
+    }
+
+    fn collect_ship_stats(
+        &self,
+        fit: &FitState,
+        nodes: &HashMap<NodeId, ItemNode>,
+        module_available: &[bool],
+        mut warnings: Vec<FitWarning>,
+    ) -> ShipStats {
+        let ship = &nodes[&NodeId::Ship];
+        let char_node = &nodes[&NodeId::Char];
+
+        // --- Fitting Resources ---
+        let mut fitting = FittingResources {
+            cpu_output: ship.attr(&self.sde, attrs::CPU_OUTPUT),
+            power_output: ship.attr(&self.sde, attrs::POWER_OUTPUT),
+            calibration_output: ship.attr(&self.sde, attrs::UPGRADE_CAPACITY),
+            high_slots_total: ship.attr(&self.sde, attrs::HI_SLOTS).round().max(0.0) as u32,
+            mid_slots_total: ship.attr(&self.sde, attrs::MED_SLOTS).round().max(0.0) as u32,
+            low_slots_total: ship.attr(&self.sde, attrs::LOW_SLOTS).round().max(0.0) as u32,
+            rig_slots_total: ship.attr(&self.sde, attrs::RIG_SLOTS).round().max(0.0) as u32,
+            subsystem_slots_total: ship
+                .attr(&self.sde, attrs::MAX_SUBSYSTEMS)
+                .round()
+                .max(0.0) as u32,
+            turret_hardpoints_total: ship
+                .attr(&self.sde, attrs::TURRET_SLOTS_LEFT)
+                .round()
+                .max(0.0) as u32,
+            launcher_hardpoints_total: ship
+                .attr(&self.sde, attrs::LAUNCHER_SLOTS_LEFT)
+                .round()
+                .max(0.0) as u32,
+            ..Default::default()
+        };
+
+        let mut offense = OffenseStats::default();
+        let mut cap_consumers: Vec<CapConsumer> = Vec::new();
+        let mut shield_boost_hps = 0.0;
+        let mut armor_repair_hps = 0.0;
+        let mut hull_repair_hps = 0.0;
+        let mut module_stats = Vec::with_capacity(fit.modules.len());
+
+        for (idx, m) in fit.modules.iter().enumerate() {
+            if !module_available[idx] {
+                module_stats.push(ModuleComputedStats {
+                    module_index: idx,
+                    type_id: m.type_id,
+                    available: false,
+                    ..Default::default()
+                });
+                continue;
+            }
+            let node = &nodes[&NodeId::Module(idx)];
+
+            match m.slot {
+                SlotType::High => fitting.high_slots_used += 1,
+                SlotType::Mid => fitting.mid_slots_used += 1,
+                SlotType::Low => fitting.low_slots_used += 1,
+                SlotType::Rig => fitting.rig_slots_used += 1,
+                SlotType::Subsystem => fitting.subsystem_slots_used += 1,
+                _ => {}
+            }
+
+            let is_turret = self.sde.has_effect(m.type_id, effects::TURRET_FITTED);
+            let is_launcher = self.sde.has_effect(m.type_id, effects::LAUNCHER_FITTED);
+            if is_turret {
+                fitting.turret_hardpoints_used += 1;
+            }
+            if is_launcher {
+                fitting.launcher_hardpoints_used += 1;
+            }
+
+            let cpu = if m.state.is_online_or_higher() {
+                node.attr(&self.sde, attrs::CPU)
+            } else {
+                0.0
+            };
+            let power = if m.state.is_online_or_higher() {
+                node.attr(&self.sde, attrs::POWER)
+            } else {
+                0.0
+            };
+            let calibration = if m.slot == SlotType::Rig {
+                node.attr(&self.sde, attrs::UPGRADE_COST)
+            } else {
+                0.0
+            };
+
+            fitting.cpu_used += cpu;
+            fitting.power_used += power;
+            fitting.calibration_used += calibration;
+
+            // Cycle time: weapons use speed (51), other active modules use duration (73)
+            let speed_ms = node.attr(&self.sde, attrs::SPEED);
+            let duration_ms = node.attr(&self.sde, attrs::DURATION);
+            let cycle_ms = if is_turret || is_launcher {
+                if speed_ms > 0.0 {
+                    speed_ms
+                } else {
+                    duration_ms
+                }
+            } else if duration_ms > 0.0 {
+                duration_ms
+            } else {
+                speed_ms
+            };
+            let cycle_time_s = if cycle_ms > 0.0 {
+                cycle_ms / 1000.0
+            } else {
+                0.0
+            };
+
+            let cap_need = node.attr(&self.sde, attrs::CAPACITOR_NEED);
+            if m.state.is_active_or_higher() && cycle_time_s > 0.0 && cap_need.abs() > 1e-6 {
+                cap_consumers.push(CapConsumer {
+                    cap_need,
+                    cycle_time_s,
+                });
+            }
+
+            // Weapon DPS & Volley
+            let mut mod_dps = 0.0;
+            let mut mod_volley = 0.0;
+            if m.state.is_active_or_higher() && (is_turret || is_launcher) && cycle_time_s > 0.0 {
+                let charge_node = nodes.get(&NodeId::Charge(idx));
+                let (em, therm, kin, exp) = if let Some(cn) = charge_node {
+                    (
+                        cn.attr(&self.sde, attrs::EM_DAMAGE),
+                        cn.attr(&self.sde, attrs::THERMAL_DAMAGE),
+                        cn.attr(&self.sde, attrs::KINETIC_DAMAGE),
+                        cn.attr(&self.sde, attrs::EXPLOSIVE_DAMAGE),
+                    )
+                } else {
+                    (
+                        node.attr(&self.sde, attrs::EM_DAMAGE),
+                        node.attr(&self.sde, attrs::THERMAL_DAMAGE),
+                        node.attr(&self.sde, attrs::KINETIC_DAMAGE),
+                        node.attr(&self.sde, attrs::EXPLOSIVE_DAMAGE),
+                    )
+                };
+
+                let mut dmg_mult = if is_turret {
+                    let dm = node.attr(&self.sde, attrs::DAMAGE_MULTIPLIER);
+                    if dm > 0.0 { dm } else { 1.0 }
+                } else {
+                    1.0
+                };
+
+                // Triglavian spool-up
+                let spool_max = node.attr(&self.sde, attrs::DAMAGE_MULTIPLIER_BONUS_MAX);
+                if spool_max > 0.0 {
+                    let factor = m.spool_factor.unwrap_or(0.0).clamp(0.0, 1.0);
+                    dmg_mult *= 1.0 + factor * spool_max;
+                }
+
+                let em_v = em * dmg_mult;
+                let therm_v = therm * dmg_mult;
+                let kin_v = kin * dmg_mult;
+                let exp_v = exp * dmg_mult;
+
+                mod_volley = em_v + therm_v + kin_v + exp_v;
+                mod_dps = mod_volley / cycle_time_s;
+
+                offense.em_dps += em_v / cycle_time_s;
+                offense.thermal_dps += therm_v / cycle_time_s;
+                offense.kinetic_dps += kin_v / cycle_time_s;
+                offense.explosive_dps += exp_v / cycle_time_s;
+
+                if is_turret {
+                    offense.turret_dps += mod_dps;
+                    offense.turret_volley += mod_volley;
+                } else {
+                    offense.missile_dps += mod_dps;
+                    offense.missile_volley += mod_volley;
+                }
+            }
+
+            // Active repair / shield boost
+            if m.state.is_active_or_higher() && cycle_time_s > 0.0 {
+                let sb = node.attr(&self.sde, attrs::SHIELD_BONUS);
+                if sb > 0.0 {
+                    shield_boost_hps += sb / cycle_time_s;
+                }
+                let ar = node.attr(&self.sde, attrs::ARMOR_DAMAGE_AMOUNT);
+                if ar > 0.0 {
+                    armor_repair_hps += ar / cycle_time_s;
+                }
+                let hr = node.attr(&self.sde, attrs::STRUCTURE_DAMAGE_AMOUNT);
+                if hr > 0.0 {
+                    hull_repair_hps += hr / cycle_time_s;
+                }
+            }
+
+            let mut inspected = BTreeMap::new();
+            for &aid in &[
+                attrs::CPU,
+                attrs::POWER,
+                attrs::DAMAGE_MULTIPLIER,
+                attrs::SPEED,
+                attrs::DURATION,
+                attrs::CAPACITOR_NEED,
+                attrs::MAX_RANGE,
+                attrs::FALLOFF,
+                attrs::TRACKING_SPEED,
+                attrs::SHIELD_BONUS,
+                attrs::ARMOR_DAMAGE_AMOUNT,
+            ] {
+                if let Some(&v) = node.attrs.get(&aid) {
+                    inspected.insert(aid, v);
+                }
+            }
+
+            module_stats.push(ModuleComputedStats {
+                module_index: idx,
+                type_id: m.type_id,
+                available: true,
+                cpu,
+                power,
+                calibration,
+                cycle_time_s,
+                cap_need,
+                dps: mod_dps,
+                volley: mod_volley,
+                optimal_m: node.attr(&self.sde, attrs::MAX_RANGE),
+                falloff_m: node.attr(&self.sde, attrs::FALLOFF),
+                tracking: node.attr(&self.sde, attrs::TRACKING_SPEED),
+                attributes: inspected,
+            });
+        }
+
+        // --- Drones ---
+        let mut drone_stats = DroneStats {
+            bandwidth_total: ship.attr(&self.sde, attrs::DRONE_BANDWIDTH),
+            bay_total_m3: ship.attr(&self.sde, attrs::DRONE_CAPACITY),
+            max_active_drones: (char_node.attr(&self.sde, attrs::MAX_ACTIVE_DRONES))
+                .max(fit.skills.level_for(3436) as f64) // Drones skill ID 3436
+                .round()
+                .clamp(0.0, 5.0) as u32,
+            ..Default::default()
+        };
+
+        for (idx, d) in fit.drones.iter().enumerate() {
+            let Some(node) = nodes.get(&NodeId::Drone(idx)) else {
+                continue;
+            };
+            let rec = &self.sde.numeric.types[&d.type_id];
+            drone_stats.bay_used_m3 += rec.volume * (d.quantity as f64);
+
+            let active = d.active_count.min(d.quantity);
+            if active == 0 {
+                continue;
+            }
+            drone_stats.active_drones += active;
+            let bw = node.attr(&self.sde, attrs::DRONE_BANDWIDTH_USED);
+            drone_stats.bandwidth_used += bw * (active as f64);
+
+            let speed_ms = node.attr(&self.sde, attrs::SPEED);
+            let duration_ms = node.attr(&self.sde, attrs::DURATION);
+            let cycle_ms = if speed_ms > 0.0 { speed_ms } else { duration_ms };
+            if cycle_ms > 0.0 {
+                let cycle_s = cycle_ms / 1000.0;
+                let dm = {
+                    let v = node.attr(&self.sde, attrs::DAMAGE_MULTIPLIER);
+                    if v > 0.0 { v } else { 1.0 }
+                };
+                let count = active as f64;
+                let em_v = node.attr(&self.sde, attrs::EM_DAMAGE) * dm * count;
+                let th_v = node.attr(&self.sde, attrs::THERMAL_DAMAGE) * dm * count;
+                let ki_v = node.attr(&self.sde, attrs::KINETIC_DAMAGE) * dm * count;
+                let ex_v = node.attr(&self.sde, attrs::EXPLOSIVE_DAMAGE) * dm * count;
+                let volley = em_v + th_v + ki_v + ex_v;
+                let dps = volley / cycle_s;
+                offense.drone_dps += dps;
+                offense.drone_volley += volley;
+                offense.em_dps += em_v / cycle_s;
+                offense.thermal_dps += th_v / cycle_s;
+                offense.kinetic_dps += ki_v / cycle_s;
+                offense.explosive_dps += ex_v / cycle_s;
+            }
+        }
+
+        offense.total_dps = offense.turret_dps + offense.missile_dps + offense.drone_dps;
+        offense.total_volley = offense.turret_volley + offense.missile_volley + offense.drone_volley;
+
+        // --- Defense ---
+        let profile = fit.damage_profile.normalized();
+
+        let shield_hp = ship.attr(&self.sde, attrs::SHIELD_CAPACITY).max(0.0);
+        let shield_res = ResistanceProfile::from_resonances(
+            ship.attr(&self.sde, attrs::SHIELD_EM_DAMAGE_RESONANCE),
+            ship.attr(&self.sde, attrs::SHIELD_THERMAL_DAMAGE_RESONANCE),
+            ship.attr(&self.sde, attrs::SHIELD_KINETIC_DAMAGE_RESONANCE),
+            ship.attr(&self.sde, attrs::SHIELD_EXPLOSIVE_DAMAGE_RESONANCE),
+        );
+        let shield_ehp = shield_res.effective_hp(shield_hp, profile);
+
+        let armor_hp = ship.attr(&self.sde, attrs::ARMOR_HP).max(0.0);
+        let armor_res = ResistanceProfile::from_resonances(
+            ship.attr(&self.sde, attrs::ARMOR_EM_DAMAGE_RESONANCE),
+            ship.attr(&self.sde, attrs::ARMOR_THERMAL_DAMAGE_RESONANCE),
+            ship.attr(&self.sde, attrs::ARMOR_KINETIC_DAMAGE_RESONANCE),
+            ship.attr(&self.sde, attrs::ARMOR_EXPLOSIVE_DAMAGE_RESONANCE),
+        );
+        let armor_ehp = armor_res.effective_hp(armor_hp, profile);
+
+        let hull_hp = ship.attr(&self.sde, attrs::HP).max(0.0);
+        let hull_res = ResistanceProfile::from_resonances(
+            ship.attr(&self.sde, attrs::EM_DAMAGE_RESONANCE),
+            ship.attr(&self.sde, attrs::THERMAL_DAMAGE_RESONANCE),
+            ship.attr(&self.sde, attrs::KINETIC_DAMAGE_RESONANCE),
+            ship.attr(&self.sde, attrs::EXPLOSIVE_DAMAGE_RESONANCE),
+        );
+        let hull_ehp = hull_res.effective_hp(hull_hp, profile);
+
+        let shield_recharge_s = ship.attr(&self.sde, attrs::SHIELD_RECHARGE_RATE) / 1000.0;
+        let passive_shield_regen_hps = if shield_recharge_s > 0.0 {
+            2.5 * shield_hp / shield_recharge_s
+        } else {
+            0.0
+        };
+        let passive_shield_regen_ehps = shield_res.effective_hp(passive_shield_regen_hps, profile);
+        let shield_boost_ehps = shield_res.effective_hp(shield_boost_hps, profile);
+        let armor_repair_ehps = armor_res.effective_hp(armor_repair_hps, profile);
+        let hull_repair_ehps = hull_res.effective_hp(hull_repair_hps, profile);
+
+        let defense = DefenseStats {
+            total_hp: shield_hp + armor_hp + hull_hp,
+            total_ehp: shield_ehp + armor_ehp + hull_ehp,
+            shield: LayerStats {
+                hp: shield_hp,
+                ehp: shield_ehp,
+                resists: shield_res,
+            },
+            armor: LayerStats {
+                hp: armor_hp,
+                ehp: armor_ehp,
+                resists: armor_res,
+            },
+            hull: LayerStats {
+                hp: hull_hp,
+                ehp: hull_ehp,
+                resists: hull_res,
+            },
+            passive_shield_regen_hps,
+            passive_shield_regen_ehps,
+            shield_boost_hps,
+            shield_boost_ehps,
+            armor_repair_hps,
+            armor_repair_ehps,
+            hull_repair_hps,
+            total_tank_ehps: passive_shield_regen_ehps
+                + shield_boost_ehps
+                + armor_repair_ehps
+                + hull_repair_ehps,
+        };
+
+        // --- Capacitor ---
+        let cap_capacity = ship.attr(&self.sde, attrs::CAPACITOR_CAPACITY).max(0.0);
+        let cap_recharge_s = (ship.attr(&self.sde, attrs::RECHARGE_RATE) / 1000.0).max(0.0);
+        let capacitor = simulate_capacitor(cap_capacity, cap_recharge_s, &cap_consumers);
+
+        // --- Targeting ---
+        let ship_max_locks = ship.attr(&self.sde, attrs::MAX_LOCKED_TARGETS).round().max(0.0) as u32;
+        let char_max_locks = char_node
+            .attr(&self.sde, attrs::MAX_LOCKED_TARGETS)
+            .round()
+            .max(2.0) as u32;
+        let radar = ship.attr(&self.sde, attrs::SCAN_RADAR_STRENGTH);
+        let ladar = ship.attr(&self.sde, attrs::SCAN_LADAR_STRENGTH);
+        let mag = ship.attr(&self.sde, attrs::SCAN_MAGNETOMETRIC_STRENGTH);
+        let grav = ship.attr(&self.sde, attrs::SCAN_GRAVIMETRIC_STRENGTH);
+        let (sensor_type, sensor_strength) = [
+            ("Radar", radar),
+            ("Ladar", ladar),
+            ("Magnetometric", mag),
+            ("Gravimetric", grav),
+        ]
+        .into_iter()
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .unwrap_or(("Unknown", 0.0));
+
+        let targeting = TargetingStats {
+            max_target_range_m: ship.attr(&self.sde, attrs::MAX_TARGET_RANGE).max(0.0),
+            max_locked_targets: ship_max_locks.min(char_max_locks.max(ship_max_locks)),
+            scan_resolution_mm: ship.attr(&self.sde, attrs::SCAN_RESOLUTION).max(0.0),
+            sensor_strength,
+            sensor_type: sensor_type.to_string(),
+        };
+
+        // --- Navigation ---
+        let mass_kg = ship.attr(&self.sde, attrs::MASS).max(1.0);
+        let agility = ship.attr(&self.sde, attrs::AGILITY).max(0.0);
+        let align_time_s = std::f64::consts::LN_2 * agility * mass_kg / 500_000.0;
+        let base_warp = {
+            let bw = ship.attr(&self.sde, attrs::BASE_WARP_SPEED);
+            if bw > 0.0 { bw } else { 1.0 }
+        };
+        let warp_mult = {
+            let wm = ship.attr(&self.sde, attrs::WARP_SPEED_MULTIPLIER);
+            if wm > 0.0 { wm } else { 3.0 }
+        };
+        let navigation = NavigationStats {
+            max_velocity_ms: ship.attr(&self.sde, attrs::MAX_VELOCITY).max(0.0),
+            agility,
+            align_time_s,
+            mass_kg,
+            signature_radius_m: ship.attr(&self.sde, attrs::SIGNATURE_RADIUS).max(0.0),
+            warp_speed_aus: base_warp * warp_mult,
+        };
+
+        // Resource overload warnings
+        if fitting.cpu_used > fitting.cpu_output + 1e-6 {
+            warnings.push(FitWarning::ResourceExceeded {
+                resource: "CPU".to_string(),
+                used: fitting.cpu_used,
+                output: fitting.cpu_output,
+            });
+        }
+        if fitting.power_used > fitting.power_output + 1e-6 {
+            warnings.push(FitWarning::ResourceExceeded {
+                resource: "Powergrid".to_string(),
+                used: fitting.power_used,
+                output: fitting.power_output,
+            });
+        }
+        if fitting.calibration_used > fitting.calibration_output + 1e-6 {
+            warnings.push(FitWarning::ResourceExceeded {
+                resource: "Calibration".to_string(),
+                used: fitting.calibration_used,
+                output: fitting.calibration_output,
+            });
+        }
+
+        ShipStats {
+            sde_build: self.sde.build,
+            sde_label: self.sde.label.clone(),
+            ship_type_id: fit.ship_type_id,
+            ship_name: self.sde.type_name(fit.ship_type_id),
+            fitting,
+            offense,
+            defense,
+            capacitor,
+            targeting,
+            navigation,
+            drones: drone_stats,
+            module_stats,
+            warnings,
+        }
+    }
+}

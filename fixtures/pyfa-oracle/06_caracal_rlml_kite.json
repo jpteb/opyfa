@@ -1,0 +1,146 @@
+{
+  "id": "06_caracal_rlml_kite",
+  "description": "Caldari RLML Caracal with 5x RLML II, 50MN MWD, LSE II, and 3x BCS II",
+  "sde_build": 2710450,
+  "fit": {
+    "id": "",
+    "name": "RLML Kite Caracal",
+    "ship_type_id": 621,
+    "folder": "",
+    "tags": [],
+    "modules": [
+      {
+        "type_id": 2410,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 2629
+      },
+      {
+        "type_id": 2410,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 2629
+      },
+      {
+        "type_id": 2410,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 2629
+      },
+      {
+        "type_id": 2410,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 2629
+      },
+      {
+        "type_id": 2410,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 2629
+      },
+      {
+        "type_id": 5945,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3841,
+        "slot": "Mid",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3841,
+        "slot": "Mid",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2281,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3244,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2048,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 22291,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 22291,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 22291,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31724,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31724,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      }
+    ],
+    "drones": [
+      {
+        "type_id": 2488,
+        "quantity": 2,
+        "active_count": 2
+      }
+    ],
+    "implants": [],
+    "boosters": [],
+    "cargo": [],
+    "skills": {
+      "name": "All V",
+      "default_level": 5
+    },
+    "damage_profile": {
+      "em": 0.25,
+      "thermal": 0.25,
+      "kinetic": 0.25,
+      "explosive": 0.25
+    }
+  },
+  "expected": {
+    "cpu_used": 521.0,
+    "cpu_output": 443.75,
+    "power_used": 636.0,
+    "power_output": 843.75,
+    "total_dps": 416.1287271386486,
+    "total_volley": 1053.3025000000002,
+    "total_ehp": 27453.45883133432,
+    "shield_ehp": 22383.22178129042,
+    "armor_ehp": 1960.7843137254902,
+    "hull_ehp": 3109.452736318408,
+    "max_velocity_ms": 1684.6153846153848,
+    "align_time_s": 9.461459014643253,
+    "cap_stable": false,
+    "missing_type_warnings": 0
+  }
+}

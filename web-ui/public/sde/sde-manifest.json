@@ -1,0 +1,23 @@
+{
+  "latest_build": 2710450,
+  "builds": [
+    {
+      "build": 2710450,
+      "label": "Revenant 22.02",
+      "release_date": "2024-11-12",
+      "filename": "sde-2710450.bin.zst",
+      "size_bytes": 7585,
+      "sha256": null,
+      "notes": "Revenant 22.02 balance updates (+Rifter PG/Armor, +Caracal CPU/Shield, +Vedmak Armor, +Thukker Compact Shield Extender)"
+    },
+    {
+      "build": 2548210,
+      "label": "Equinox 22.01",
+      "release_date": "2024-06-11",
+      "filename": "sde-2548210.bin.zst",
+      "size_bytes": 7560,
+      "sha256": null,
+      "notes": "Baseline Equinox 22.01 balance snapshot"
+    }
+  ]
+}

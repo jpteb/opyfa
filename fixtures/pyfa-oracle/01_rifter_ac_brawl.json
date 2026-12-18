@@ -1,0 +1,122 @@
+{
+  "id": "01_rifter_ac_brawl",
+  "description": "T2 Autocannon Rifter with 2x Gyrostabilizer II (stacking penalty), 400mm Plate, DCU, and Trimarks",
+  "sde_build": 2710450,
+  "fit": {
+    "id": "",
+    "name": "T2 AC Brawl Rifter",
+    "ship_type_id": 587,
+    "folder": "",
+    "tags": [],
+    "modules": [
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 21898
+      },
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 21898
+      },
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 21898
+      },
+      {
+        "type_id": 5975,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3242,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 527,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2048,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 20353,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 519,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 519,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31059,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31059,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31620,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      }
+    ],
+    "drones": [],
+    "implants": [],
+    "boosters": [],
+    "cargo": [],
+    "skills": {
+      "name": "All V",
+      "default_level": 5
+    },
+    "damage_profile": {
+      "em": 0.25,
+      "thermal": 0.25,
+      "kinetic": 0.25,
+      "explosive": 0.25
+    }
+  },
+  "expected": {
+    "cpu_used": 212.0,
+    "cpu_output": 162.5,
+    "power_used": 51.0,
+    "power_output": 60.0,
+    "total_dps": 122.87322218045875,
+    "total_volley": 186.58258298947266,
+    "total_ehp": 7254.566056994078,
+    "shield_ehp": 886.6995073891625,
+    "armor_ehp": 5186.274509803921,
+    "hull_ehp": 1181.592039800995,
+    "max_velocity_ms": 817.1306691148119,
+    "align_time_s": 5.891161859656059,
+    "cap_stable": true,
+    "missing_type_warnings": 0
+  }
+}

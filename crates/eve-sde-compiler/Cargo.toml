@@ -1,0 +1,16 @@
+[package]
+name = "eve-sde-compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI compiler turning CCP EVE SDE (SQLite/YAML) into compact versioned zstd binary bundles"
+
+[dependencies]
+eve-dogma-core = { path = "../eve-dogma-core" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+zstd.workspace = true
+rusqlite.workspace = true
+anyhow.workspace = true

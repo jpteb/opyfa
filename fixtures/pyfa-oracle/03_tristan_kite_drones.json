@@ -1,0 +1,98 @@
+{
+  "id": "03_tristan_kite_drones",
+  "description": "Kiting Drone Tristan with 5x Hobgoblin II, 2x DDA II, 5MN MWD, and Nanofiber",
+  "sde_build": 2710450,
+  "fit": {
+    "id": "",
+    "name": "Kite Tristan",
+    "ship_type_id": 593,
+    "folder": "",
+    "tags": [],
+    "modules": [
+      {
+        "type_id": 5973,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3244,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3831,
+        "slot": "Mid",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 33844,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 33844,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2605,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31177,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31718,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      }
+    ],
+    "drones": [
+      {
+        "type_id": 2456,
+        "quantity": 8,
+        "active_count": 5
+      }
+    ],
+    "implants": [],
+    "boosters": [],
+    "cargo": [],
+    "skills": {
+      "name": "All V",
+      "default_level": 5
+    },
+    "damage_profile": {
+      "em": 0.25,
+      "thermal": 0.25,
+      "kinetic": 0.25,
+      "explosive": 0.25
+    }
+  },
+  "expected": {
+    "cpu_used": 160.0,
+    "cpu_output": 175.0,
+    "power_used": 56.0,
+    "power_output": 47.5,
+    "total_dps": 163.54879064723156,
+    "total_volley": 654.1951625889262,
+    "total_ehp": 4635.186138274146,
+    "shield_ehp": 3013.793103448276,
+    "armor_ehp": 833.3333333333334,
+    "hull_ehp": 788.0597014925372,
+    "max_velocity_ms": 2863.707513883157,
+    "align_time_s": 4.668480385050669,
+    "cap_stable": false,
+    "missing_type_warnings": 0
+  }
+}

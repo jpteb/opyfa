@@ -1,0 +1,443 @@
+//! Compact SDE data structures and binary bundle serialization (`postcard` + `zstd`).
+//!
+//! Numeric calculation tables (`SdeNumericData`) are stored separately from optional
+//! localization/UI string tables (`SdeStrings`) so the calculation engine operates strictly
+//! on dense integer IDs and `f64` values.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Read;
+use thiserror::Error;
+
+use crate::constants::{attrs, categories, effects, groups};
+use crate::fit::SlotType;
+
+/// Format version embedded in every compiled binary SDE bundle.
+pub const SDE_BUNDLE_FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Error)]
+pub enum SdeError {
+    #[error("failed to decompress zstd SDE bundle: {0}")]
+    Decompress(String),
+    #[error("failed to deserialize postcard SDE bundle: {0}")]
+    Deserialize(#[from] postcard::Error),
+    #[error("unsupported SDE bundle format version {found} (expected {expected})")]
+    UnsupportedVersion { found: u32, expected: u32 },
+}
+
+/// Top-level manifest (`sde-manifest.json`) listing available compiled SDE builds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SdeManifest {
+    pub latest_build: u32,
+    pub builds: Vec<SdeManifestEntry>,
+}
+
+/// Metadata entry for one versioned SDE bundle in `sde-manifest.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SdeManifestEntry {
+    pub build: u32,
+    pub label: String,
+    pub release_date: String,
+    pub filename: String,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+/// Complete compiled SDE bundle deserialized from `sde-<build>.bin.zst`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SdeBundle {
+    pub format_version: u32,
+    pub build: u32,
+    pub label: String,
+    pub release_date: String,
+    /// Core numeric tables required by the Dogma solver.
+    pub numeric: SdeNumericData,
+    /// Separate localization / UI string tables (optional for headless numeric runs).
+    pub strings: SdeStrings,
+}
+
+/// Pure numeric tables for dense integer lookups inside the Dogma engine.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SdeNumericData {
+    pub types: HashMap<u32, TypeRecord>,
+    pub groups: HashMap<u32, GroupRecord>,
+    pub categories: HashMap<u32, CategoryRecord>,
+    pub market_groups: HashMap<u32, MarketGroupRecord>,
+    pub dogma_attributes: HashMap<u32, DogmaAttributeRecord>,
+    pub dogma_effects: HashMap<u32, DogmaEffectRecord>,
+    pub type_dogma: HashMap<u32, TypeDogma>,
+}
+
+/// Optional localization/UI table kept separate from numeric engine data.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SdeStrings {
+    pub type_names: HashMap<u32, String>,
+    pub group_names: HashMap<u32, String>,
+    pub category_names: HashMap<u32, String>,
+    pub market_group_names: HashMap<u32, String>,
+    pub attribute_names: HashMap<u32, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TypeRecord {
+    pub type_id: u32,
+    pub group_id: u32,
+    pub category_id: u32,
+    pub market_group_id: Option<u32>,
+    pub mass: f64,
+    pub volume: f64,
+    pub capacity: f64,
+    pub radius: f64,
+    pub meta_group_id: Option<u32>,
+    /// Parent base type ID for meta/T2/faction variants (used for meta-variant swapping).
+    pub variation_parent_type_id: Option<u32>,
+    pub published: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupRecord {
+    pub group_id: u32,
+    pub category_id: u32,
+    pub published: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryRecord {
+    pub category_id: u32,
+    pub published: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketGroupRecord {
+    pub market_group_id: u32,
+    pub parent_group_id: Option<u32>,
+    pub has_types: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DogmaAttributeRecord {
+    pub attribute_id: u32,
+    pub default_value: f64,
+    pub high_is_good: bool,
+    pub stackable: bool,
+    pub unit_id: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DogmaEffectRecord {
+    pub effect_id: u32,
+    /// CCP effectCategory: 0=Passive, 1=Active, 2=Target, 3=Area, 4=Online, 5=Overload, 7=System
+    pub effect_category: u32,
+    pub is_assistance: bool,
+    pub is_offensive: bool,
+    pub discharge_attribute_id: Option<u32>,
+    pub duration_attribute_id: Option<u32>,
+    pub range_attribute_id: Option<u32>,
+    pub falloff_attribute_id: Option<u32>,
+    pub tracking_speed_attribute_id: Option<u32>,
+    pub modifiers: Vec<ModifierInfo>,
+}
+
+/// Target domain of a Dogma modifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ModifierDomain {
+    /// The item itself (`itemID`).
+    Item,
+    /// The ship hull (`shipID`).
+    Ship,
+    /// The character (`charID`).
+    Char,
+    /// The module/charge paired with this item (`otherID`).
+    Other,
+    /// Projected target (`targetID`).
+    Target,
+    /// Upwell structure (`structureID`).
+    Structure,
+}
+
+/// Filter function of a Dogma modifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ModifierFunc {
+    /// Directly modifies `modified_attribute_id` on the target domain item.
+    ItemModifier,
+    /// Modifies all items fitted to `domain` (typically `Ship`).
+    LocationModifier,
+    /// Modifies all items fitted to `domain` matching `group_id`.
+    LocationGroupModifier,
+    /// Modifies all items fitted to `domain` requiring `skill_type_id`.
+    LocationRequiredSkillModifier,
+    /// Modifies all items owned by `domain` (typically `Char`, e.g., drones/missiles/ship) requiring `skill_type_id`.
+    OwnerRequiredSkillModifier,
+}
+
+/// Strict EVE Dogma modifier operation order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ModifierOp {
+    /// -1: Pre-assignment
+    PreAssign = 0,
+    /// 0: Pre-multiply
+    PreMul = 1,
+    /// 1: Pre-divide
+    PreDiv = 2,
+    /// 2: Addition
+    ModAdd = 3,
+    /// 3: Subtraction
+    ModSub = 4,
+    /// 4: Post-multiply (stacking-penalized if non-stackable)
+    PostMul = 5,
+    /// 5: Post-divide (stacking-penalized if non-stackable)
+    PostDiv = 6,
+    /// 6: Post-percent `val * (1 + mod/100)` (stacking-penalized if non-stackable)
+    PostPercent = 7,
+    /// 7: Post-assignment
+    PostAssign = 8,
+}
+
+impl ModifierOp {
+    /// Convert CCP SDE integer operation code to `ModifierOp`.
+    pub fn from_ccp_code(code: i32) -> Option<Self> {
+        match code {
+            -1 => Some(Self::PreAssign),
+            0 => Some(Self::PreMul),
+            1 => Some(Self::PreDiv),
+            2 => Some(Self::ModAdd),
+            3 => Some(Self::ModSub),
+            4 => Some(Self::PostMul),
+            5 => Some(Self::PostDiv),
+            6 => Some(Self::PostPercent),
+            7 => Some(Self::PostAssign),
+            _ => None,
+        }
+    }
+
+    pub fn is_stacking_candidate(self) -> bool {
+        matches!(self, Self::PostMul | Self::PostDiv | Self::PostPercent)
+    }
+}
+
+/// Modifier specification extracted from CCP `dogmaEffects.modifierInfo`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModifierInfo {
+    pub domain: ModifierDomain,
+    pub func: ModifierFunc,
+    pub modified_attribute_id: u32,
+    pub modifying_attribute_id: u32,
+    pub operation: ModifierOp,
+    pub group_id: Option<u32>,
+    pub skill_type_id: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TypeDogma {
+    pub attributes: Vec<(u32, f64)>,
+    pub effects: Vec<(u32, bool)>,
+}
+
+impl SdeBundle {
+    /// Deserialize a bundle from raw `postcard` bytes.
+    pub fn from_postcard_bytes(bytes: &[u8]) -> Result<Self, SdeError> {
+        let bundle: SdeBundle = postcard::from_bytes(bytes)?;
+        if bundle.format_version != SDE_BUNDLE_FORMAT_VERSION {
+            return Err(SdeError::UnsupportedVersion {
+                found: bundle.format_version,
+                expected: SDE_BUNDLE_FORMAT_VERSION,
+            });
+        }
+        Ok(bundle)
+    }
+
+    /// Serialize this bundle to raw `postcard` bytes.
+    pub fn to_postcard_bytes(&self) -> Result<Vec<u8>, SdeError> {
+        Ok(postcard::to_allocvec(self)?)
+    }
+
+    /// Decompress a `.bin.zst` bundle using pure-Rust `ruzstd` (WASM-compatible) and deserialize.
+    pub fn from_zstd_bytes(bytes: &[u8]) -> Result<Self, SdeError> {
+        let mut decoder = ruzstd::decoding::StreamingDecoder::new(bytes)
+            .map_err(|e| SdeError::Decompress(e.to_string()))?;
+        let mut raw = Vec::new();
+        decoder
+            .read_to_end(&mut raw)
+            .map_err(|e| SdeError::Decompress(e.to_string()))?;
+        Self::from_postcard_bytes(&raw)
+    }
+
+    /// Resolve a type name by ID, falling back to `"Type #<id>"`.
+    pub fn type_name(&self, type_id: u32) -> String {
+        self.strings
+            .type_names
+            .get(&type_id)
+            .cloned()
+            .unwrap_or_else(|| format!("Type #{type_id}"))
+    }
+
+    /// Look up a base dogma attribute value on a type (falling back to the attribute default).
+    pub fn base_attr(&self, type_id: u32, attr_id: u32) -> Option<f64> {
+        if let Some(td) = self.numeric.type_dogma.get(&type_id) {
+            for &(aid, val) in &td.attributes {
+                if aid == attr_id {
+                    return Some(val);
+                }
+            }
+        }
+        // Physical properties mirrored onto attributes in EVE
+        if let Some(t) = self.numeric.types.get(&type_id) {
+            match attr_id {
+                attrs::MASS => return Some(t.mass),
+                attrs::CAPACITY => return Some(t.capacity),
+                _ => {}
+            }
+        }
+        self.numeric
+            .dogma_attributes
+            .get(&attr_id)
+            .map(|a| a.default_value)
+    }
+
+    /// Determine which fitting slot a module/rig/subsystem/drone/implant/booster belongs to.
+    pub fn slot_for_type(&self, type_id: u32) -> Option<SlotType> {
+        let rec = self.numeric.types.get(&type_id)?;
+        if rec.category_id == categories::DRONE || rec.category_id == categories::FIGHTER {
+            return Some(SlotType::Drone);
+        }
+        if rec.category_id == categories::IMPLANT {
+            return if rec.group_id == groups::BOOSTER {
+                Some(SlotType::Booster)
+            } else {
+                Some(SlotType::Implant)
+            };
+        }
+        if rec.category_id == categories::SUBSYSTEM {
+            return Some(SlotType::Subsystem);
+        }
+        if let Some(td) = self.numeric.type_dogma.get(&type_id) {
+            for &(eid, _) in &td.effects {
+                match eid {
+                    effects::HI_POWER => return Some(SlotType::High),
+                    effects::MED_POWER => return Some(SlotType::Mid),
+                    effects::LO_POWER => return Some(SlotType::Low),
+                    effects::RIG_SLOT => return Some(SlotType::Rig),
+                    effects::SUBSYSTEM => return Some(SlotType::Subsystem),
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    /// Check if a type has a given effect ID.
+    pub fn has_effect(&self, type_id: u32, effect_id: u32) -> bool {
+        self.numeric
+            .type_dogma
+            .get(&type_id)
+            .map(|td| td.effects.iter().any(|&(eid, _)| eid == effect_id))
+            .unwrap_or(false)
+    }
+
+    /// Check if a type is an active module (has an active/target effect).
+    pub fn is_active_module(&self, type_id: u32) -> bool {
+        let Some(td) = self.numeric.type_dogma.get(&type_id) else {
+            return false;
+        };
+        td.effects.iter().any(|&(eid, _)| {
+            self.numeric
+                .dogma_effects
+                .get(&eid)
+                .map(|e| {
+                    e.effect_category == effects::CAT_ACTIVE
+                        || e.effect_category == effects::CAT_TARGET
+                })
+                .unwrap_or(false)
+        })
+    }
+
+    /// Check if a type can be overheated (has an overload effect).
+    pub fn is_overheatable(&self, type_id: u32) -> bool {
+        let Some(td) = self.numeric.type_dogma.get(&type_id) else {
+            return false;
+        };
+        td.effects.iter().any(|&(eid, _)| {
+            self.numeric
+                .dogma_effects
+                .get(&eid)
+                .map(|e| e.effect_category == effects::CAT_OVERLOAD)
+                .unwrap_or(false)
+        })
+    }
+
+    /// Build a case-insensitive type name -> type_id lookup table.
+    pub fn build_name_index(&self) -> HashMap<String, u32> {
+        let mut map = HashMap::with_capacity(self.strings.type_names.len());
+        for (&tid, name) in &self.strings.type_names {
+            map.insert(name.to_lowercase(), tid);
+        }
+        map
+    }
+
+    /// Find meta variants sharing the same `variation_parent_type_id` (or self as parent).
+    pub fn meta_variants(&self, type_id: u32) -> Vec<u32> {
+        let Some(rec) = self.numeric.types.get(&type_id) else {
+            return Vec::new();
+        };
+        let parent = rec.variation_parent_type_id.unwrap_or(type_id);
+        let mut variants: Vec<(f64, u32)> = self
+            .numeric
+            .types
+            .values()
+            .filter(|t| t.published && (t.type_id == parent || t.variation_parent_type_id == Some(parent)))
+            .map(|t| {
+                let meta = self.base_attr(t.type_id, attrs::META_LEVEL).unwrap_or(0.0);
+                (meta, t.type_id)
+            })
+            .collect();
+        variants.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        variants.into_iter().map(|(_, tid)| tid).collect()
+    }
+
+    /// List compatible charge `type_id`s for a given module `type_id`.
+    pub fn compatible_charges(&self, module_type_id: u32) -> Vec<u32> {
+        let mut allowed_groups = Vec::new();
+        for attr in [
+            attrs::CHARGE_GROUP_1,
+            attrs::CHARGE_GROUP_2,
+            attrs::CHARGE_GROUP_3,
+        ] {
+            if let Some(g) = self.base_attr(module_type_id, attr) {
+                if g > 0.0 {
+                    allowed_groups.push(g as u32);
+                }
+            }
+        }
+        if allowed_groups.is_empty() {
+            return Vec::new();
+        }
+        let req_size = self.base_attr(module_type_id, attrs::CHARGE_SIZE);
+        let mut charges: Vec<u32> = self
+            .numeric
+            .types
+            .values()
+            .filter(|t| {
+                t.published
+                    && t.category_id == categories::CHARGE
+                    && allowed_groups.contains(&t.group_id)
+                    && match req_size {
+                        Some(sz) if sz > 0.0 => self
+                            .base_attr(t.type_id, attrs::CHARGE_SIZE)
+                            .map(|cs| (cs - sz).abs() < 0.01)
+                            .unwrap_or(true),
+                        _ => true,
+                    }
+            })
+            .map(|t| t.type_id)
+            .collect();
+        charges.sort_by(|a, b| self.type_name(*a).cmp(&self.type_name(*b)));
+        charges
+    }
+}

@@ -1,0 +1,128 @@
+{
+  "id": "05_thrasher_ac_destroyer",
+  "description": "7x 200mm AutoCannon II Thrasher with Gyros and Shield Extender",
+  "sde_build": 2710450,
+  "fit": {
+    "id": "",
+    "name": "Solo Thrasher",
+    "ship_type_id": 16242,
+    "folder": "",
+    "tags": [],
+    "modules": [
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 12612
+      },
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 12612
+      },
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 12612
+      },
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 12612
+      },
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 12612
+      },
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 12612
+      },
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 12612
+      },
+      {
+        "type_id": 5973,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3831,
+        "slot": "Mid",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3242,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 519,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 519,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31718,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31620,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      }
+    ],
+    "drones": [],
+    "implants": [],
+    "boosters": [],
+    "cargo": [],
+    "skills": {
+      "name": "All V",
+      "default_level": 5
+    },
+    "damage_profile": {
+      "em": 0.25,
+      "thermal": 0.25,
+      "kinetic": 0.25,
+      "explosive": 0.25
+    }
+  },
+  "expected": {
+    "cpu_used": 194.0,
+    "cpu_output": 243.75,
+    "power_used": 97.0,
+    "power_output": 85.0,
+    "total_dps": 228.532321446747,
+    "total_volley": 347.02557705771477,
+    "total_ehp": 5991.901126551153,
+    "shield_ehp": 3668.1034482758623,
+    "armor_ehp": 1111.111111111111,
+    "hull_ehp": 1212.686567164179,
+    "max_velocity_ms": 1840.625,
+    "align_time_s": 7.485989550047409,
+    "cap_stable": true,
+    "missing_type_warnings": 0
+  }
+}

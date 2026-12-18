@@ -1,0 +1,15 @@
+# Rust
+/target
+Cargo.lock
+
+# Node / Web UI
+web-ui/node_modules
+web-ui/dist
+web-ui/.vite
+web-ui/src/wasm-pkg
+
+# OS & Editors
+.DS_Store
+*.swp
+.idea/
+.vscode/

@@ -1,0 +1,104 @@
+{
+  "id": "02_rifter_overheated",
+  "description": "Overheated T2 Autocannon Rifter verifying overload RoF and AB speed boost",
+  "sde_build": 2710450,
+  "fit": {
+    "id": "",
+    "name": "Overheated Rifter",
+    "ship_type_id": 587,
+    "folder": "",
+    "tags": [],
+    "modules": [
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Overheated",
+        "charge_type_id": 12614
+      },
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Overheated",
+        "charge_type_id": 12614
+      },
+      {
+        "type_id": 2881,
+        "slot": "High",
+        "state": "Overheated",
+        "charge_type_id": 12614
+      },
+      {
+        "type_id": 5975,
+        "slot": "Mid",
+        "state": "Overheated",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3242,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 527,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2048,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 20353,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 519,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3520,
+        "slot": "Low",
+        "state": "Overheated",
+        "charge_type_id": null
+      }
+    ],
+    "drones": [],
+    "implants": [],
+    "boosters": [],
+    "cargo": [],
+    "skills": {
+      "name": "All V",
+      "default_level": 5
+    },
+    "damage_profile": {
+      "em": 0.25,
+      "thermal": 0.25,
+      "kinetic": 0.25,
+      "explosive": 0.25
+    }
+  },
+  "expected": {
+    "cpu_used": 197.0,
+    "cpu_output": 162.5,
+    "power_used": 56.0,
+    "power_output": 60.0,
+    "total_dps": 124.7557427515553,
+    "total_volley": 190.8031125,
+    "total_ehp": 5989.860174641138,
+    "shield_ehp": 886.6995073891625,
+    "armor_ehp": 3921.5686274509803,
+    "hull_ehp": 1181.592039800995,
+    "max_velocity_ms": 1263.389997087944,
+    "align_time_s": 5.891161859656059,
+    "cap_stable": false,
+    "missing_type_warnings": 0
+  }
+}

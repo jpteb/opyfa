@@ -1,0 +1,158 @@
+{
+  "id": "09_drake_shield_bc",
+  "description": "Caldari Drake with 6x HML II, 3x LSE II, 2x Multispectrum Shield Hardener II (stacking resists)",
+  "sde_build": 2710450,
+  "fit": {
+    "id": "",
+    "name": "Shield Tank Drake",
+    "ship_type_id": 24698,
+    "folder": "",
+    "tags": [],
+    "modules": [
+      {
+        "type_id": 2404,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 2621
+      },
+      {
+        "type_id": 2404,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 2621
+      },
+      {
+        "type_id": 2404,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 2621
+      },
+      {
+        "type_id": 2404,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 2621
+      },
+      {
+        "type_id": 2404,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 2621
+      },
+      {
+        "type_id": 2404,
+        "slot": "High",
+        "state": "Active",
+        "charge_type_id": 2621
+      },
+      {
+        "type_id": 3841,
+        "slot": "Mid",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3841,
+        "slot": "Mid",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 3841,
+        "slot": "Mid",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2281,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2281,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 5945,
+        "slot": "Mid",
+        "state": "Active",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 2048,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 22291,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 22291,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 1405,
+        "slot": "Low",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31724,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31724,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      },
+      {
+        "type_id": 31724,
+        "slot": "Rig",
+        "state": "Online",
+        "charge_type_id": null
+      }
+    ],
+    "drones": [],
+    "implants": [],
+    "boosters": [],
+    "cargo": [],
+    "skills": {
+      "name": "All IV",
+      "default_level": 4
+    },
+    "damage_profile": {
+      "em": 0.25,
+      "thermal": 0.25,
+      "kinetic": 0.25,
+      "explosive": 0.25
+    }
+  },
+  "expected": {
+    "cpu_used": 621.0,
+    "cpu_output": 624.0,
+    "power_used": 999.0,
+    "power_output": 1081.2,
+    "total_dps": 353.6211111339193,
+    "total_volley": 1920.9960000000008,
+    "total_ehp": 83310.10209139329,
+    "shield_ehp": 68200.1615977829,
+    "armor_ehp": 5856.2091503267975,
+    "hull_ehp": 9253.731343283582,
+    "max_velocity_ms": 1007.4683544303799,
+    "align_time_s": 13.580139561530448,
+    "cap_stable": false,
+    "missing_type_warnings": 0
+  }
+}
