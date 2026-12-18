@@ -204,7 +204,7 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
                 type="button"
                 className="tb-btn"
                 onClick={handleSameFitDiffSde}
-                title="Set both sides to the Left Fit with different SDE versions"
+                title="Compare Fit A against itself under different SDE versions"
               >
                 Same Fit, Diff SDE
               </button>
@@ -218,7 +218,7 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
         <div className="compare-pickers">
           <div className="compare-side-card">
             <label className="compare-picker">
-              <span className="muted">Left Fit (Baseline A)</span>
+              <span className="muted">Baseline (Fit A)</span>
               <select
                 id="compare-fit-a"
                 className="toolbar-select"
@@ -241,7 +241,7 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
             </label>
             {manifest && (
               <label className="compare-picker">
-                <span className="muted">Left SDE</span>
+                <span className="muted">SDE</span>
                 <select
                   id="compare-sde-a"
                   className="toolbar-select mono"
@@ -268,7 +268,7 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
 
           <div className="compare-side-card">
             <label className="compare-picker">
-              <span className="muted">Right Fit (Candidate B)</span>
+              <span className="muted">Candidate (Fit B)</span>
               <select
                 id="compare-fit-b"
                 className="toolbar-select"
@@ -295,7 +295,7 @@ export const CompareFitsModal: React.FC<CompareFitsModalProps> = ({
             </label>
             {manifest && (
               <label className="compare-picker">
-                <span className="muted">Right SDE</span>
+                <span className="muted">SDE</span>
                 <select
                   id="compare-sde-b"
                   className="toolbar-select mono"
