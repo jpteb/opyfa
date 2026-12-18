@@ -538,4 +538,183 @@ fn verify_misc_column_units_webs_points_scrams_and_hic_scripts() {
     assert!(stats.module_stats[6].misc_info.ends_with("% DPS"));
 }
 
+#[test]
+fn verify_prop_modules_affect_mass_align_and_sig_radius_with_plates() {
+    use eve_dogma_core::{
+        constants::{attrs, categories, effects, groups},
+        DogmaEffectRecord, TypeDogma, TypeRecord,
+    };
+
+    let mut sde = load_sde(2710450);
+    // Simulate real CCP SDE `moduleBonusMicrowarpdrive` (6730) & `moduleBonusAfterburner` (6731)
+    // which have empty `modifiers` (CCP hardcodes mass/sig/speed in the game engine).
+    for eid in [6730_u32, 6731] {
+        sde.numeric.dogma_effects.insert(
+            eid,
+            DogmaEffectRecord {
+                effect_id: eid,
+                effect_category: effects::CAT_ACTIVE,
+                is_assistance: false,
+                is_offensive: false,
+                discharge_attribute_id: None,
+                duration_attribute_id: None,
+                range_attribute_id: None,
+                falloff_attribute_id: None,
+                tracking_speed_attribute_id: None,
+                modifiers: Vec::new(),
+            },
+        );
+    }
+
+    // Replace synthetic prop mod effect on 50MN MWD (5945) & 1MN AB II (5975) with empty CCP effects
+    sde.numeric.types.insert(
+        35659,
+        TypeRecord {
+            type_id: 35659,
+            group_id: groups::PROPULSION_MODULE,
+            category_id: categories::MODULE,
+            market_group_id: None,
+            mass: 0.0,
+            volume: 10.0,
+            capacity: 0.0,
+            radius: 0.0,
+            meta_group_id: Some(1),
+            variation_parent_type_id: None,
+            published: true,
+        },
+    );
+    sde.strings
+        .type_names
+        .insert(35659, "50MN Y-T8 Compact Microwarpdrive".to_string());
+    sde.numeric.type_dogma.insert(
+        35659,
+        TypeDogma {
+            attributes: vec![
+                (attrs::SPEED_FACTOR, 505.0),
+                (567, 15_000_000.0), // speedBoostFactor
+                (attrs::MASS_ADDITION, 5_000_000.0),
+                (attrs::SIGNATURE_RADIUS_BONUS, 500.0),
+                (attrs::DURATION, 10_000.0),
+            ],
+            effects: vec![
+                (effects::MED_POWER, false),
+                (effects::ONLINE, false),
+                (6730, true),
+            ],
+        },
+    );
+
+    sde.numeric.types.insert(
+        12058,
+        TypeRecord {
+            type_id: 12058,
+            group_id: groups::PROPULSION_MODULE,
+            category_id: categories::MODULE,
+            market_group_id: None,
+            mass: 0.0,
+            volume: 10.0,
+            capacity: 0.0,
+            radius: 0.0,
+            meta_group_id: Some(2),
+            variation_parent_type_id: None,
+            published: true,
+        },
+    );
+    sde.strings
+        .type_names
+        .insert(12058, "10MN Afterburner II".to_string());
+    sde.numeric.type_dogma.insert(
+        12058,
+        TypeDogma {
+            attributes: vec![
+                (attrs::SPEED_FACTOR, 135.0),
+                (567, 15_000_000.0), // speedBoostFactor
+                (attrs::MASS_ADDITION, 5_000_000.0),
+                (attrs::DURATION, 10_000.0),
+            ],
+            effects: vec![
+                (effects::MED_POWER, false),
+                (effects::ONLINE, false),
+                (6731, true),
+            ],
+        },
+    );
+
+    let engine = DogmaEngine::new(sde);
+    let mut fit = FitState::new(626, "Plated Vexor Prop Test");
+    // Fit 1600mm Steel Plates II (already modifies ship mass above base hull mass!)
+    fit.modules.push(FittedModule {
+        type_id: 20353,
+        slot: SlotType::Low,
+        state: ModuleState::Online,
+        charge_type_id: None,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    });
+    fit.modules.push(FittedModule {
+        type_id: 35659, // 50MN MWD
+        slot: SlotType::Mid,
+        state: ModuleState::Online,
+        charge_type_id: None,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    });
+    fit.modules.push(FittedModule {
+        type_id: 12058, // 10MN AB II
+        slot: SlotType::Mid,
+        state: ModuleState::Online,
+        charge_type_id: None,
+        mutaplasmid_overrides: BTreeMap::new(),
+        spool_factor: None,
+        rah_resists: None,
+        rah_auto_adapt: false,
+    });
+
+    let off = engine.calculate(&fit);
+
+    // Activate MWD: mass += 5M kg, align scales with mass, sig radius *= 6.0 (+500%)
+    fit.modules[1].state = ModuleState::Active;
+    let mwd = engine.calculate(&fit);
+    assert!(
+        (mwd.navigation.mass_kg - (off.navigation.mass_kg + 5_000_000.0)).abs() < 1.0,
+        "Active MWD must add 5M kg mass even on plated ship: off={}, mwd={}",
+        off.navigation.mass_kg,
+        mwd.navigation.mass_kg
+    );
+    assert!(
+        (mwd.navigation.signature_radius_m - off.navigation.signature_radius_m * 6.0).abs() < 0.1,
+        "Active MWD must bloom signature radius by +500%: off={}, mwd={}",
+        off.navigation.signature_radius_m,
+        mwd.navigation.signature_radius_m
+    );
+    let expected_align_ratio = mwd.navigation.mass_kg / off.navigation.mass_kg;
+    assert!(
+        ((mwd.navigation.align_time_s / off.navigation.align_time_s) - expected_align_ratio).abs()
+            < 1e-4,
+        "Active MWD must increase align time proportionally to added mass"
+    );
+
+    // Switch to AB: mass += 5M kg, align increases, sig radius stays at base (no bloom)
+    fit.modules[1].state = ModuleState::Online;
+    fit.modules[2].state = ModuleState::Active;
+    let ab = engine.calculate(&fit);
+    assert!(
+        (ab.navigation.mass_kg - (off.navigation.mass_kg + 5_000_000.0)).abs() < 1.0,
+        "Active AB must add 5M kg mass even on plated ship"
+    );
+    assert!(
+        (ab.navigation.signature_radius_m - off.navigation.signature_radius_m).abs() < 1e-6,
+        "Active AB must NOT bloom signature radius"
+    );
+    assert!(
+        ab.navigation.align_time_s > off.navigation.align_time_s * 1.2,
+        "Active AB must increase align time"
+    );
+}
+
+
 

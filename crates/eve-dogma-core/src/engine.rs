@@ -825,6 +825,65 @@ impl DogmaEngine {
                             .unwrap_or(false)
                 });
 
+            // Real CCP SDE `moduleBonusMicrowarpdrive` / `moduleBonusAfterburner` effects hardcode
+            // massAddition (796) and signatureRadiusBonus (554) in the game engine instead of
+            // serializing them in `dogmaEffects.modifierInfo`. Synthesize them here in strict EVE
+            // modifier order (ModAdd mass before PostPercent mass mods; PostPercent sig radius
+            // after Pass 2 applies ship/skill MWD sig bloom reduction bonuses), while avoiding
+            // double-application if an SDE effect already declares them (e.g. synthetic test SDE).
+            if matches!(source.id, NodeId::Module(_)) && source.state.is_active_or_higher() {
+                const SPEED_BOOST_FACTOR: u32 = 567;
+                let sf = source.attr(&self.sde, attrs::SPEED_FACTOR);
+                let sbf = source.attr(&self.sde, SPEED_BOOST_FACTOR);
+                if sf > 0.0 && sbf > 0.0 {
+                    let has_active_mod_for = |target_attr: u32| -> bool {
+                        td.effects.iter().any(|&(eid, _)| {
+                            self.sde
+                                .numeric
+                                .dogma_effects
+                                .get(&eid)
+                                .map(|eff| {
+                                    Self::effect_is_active_for_state(
+                                        eid,
+                                        eff.effect_category,
+                                        source.state,
+                                    ) && eff
+                                        .modifiers
+                                        .iter()
+                                        .any(|m| m.modified_attribute_id == target_attr)
+                                })
+                                .unwrap_or(false)
+                        })
+                    };
+
+                    if !has_active_mod_for(attrs::MASS) {
+                        let mass_add = source.attr(&self.sde, attrs::MASS_ADDITION);
+                        if mass_add.abs() > 1e-9 {
+                            pending.push(PendingModifier {
+                                target: NodeId::Ship,
+                                modified_attr: attrs::MASS,
+                                op: ModifierOp::ModAdd,
+                                value: mass_add,
+                                stacking_exempt: true,
+                            });
+                        }
+                    }
+
+                    if !has_active_mod_for(attrs::SIGNATURE_RADIUS) {
+                        let sig_bonus = source.attr(&self.sde, attrs::SIGNATURE_RADIUS_BONUS);
+                        if sig_bonus.abs() > 1e-9 {
+                            pending.push(PendingModifier {
+                                target: NodeId::Ship,
+                                modified_attr: attrs::SIGNATURE_RADIUS,
+                                op: ModifierOp::PostPercent,
+                                value: sig_bonus,
+                                stacking_exempt: true,
+                            });
+                        }
+                    }
+                }
+            }
+
             for &(effect_id, _) in &td.effects {
                 let Some(effect) = self.sde.numeric.dogma_effects.get(&effect_id) else {
                     continue;
@@ -1330,12 +1389,10 @@ impl DogmaEngine {
     }
 
     fn apply_propulsion_modules(&self, nodes: &mut HashMap<NodeId, ItemNode>) {
-        // EVE AB / MWD formula:
-        // If an active module has speedFactor (20) and speedBoostFactor (567),
-        // it adds massAddition (796) to ship mass, sigRadiusBonus (554) to sig radius,
-        // and boosts maxVelocity by factor = 1 + (speedFactor / 100) * (speedBoostFactor / ship_mass).
+        // EVE AB / MWD velocity formula (massAddition and signatureRadiusBonus are already
+        // applied in exact Dogma order during `collect_modifiers`):
+        // maxVelocity *= 1 + (speedFactor / 100) * (speedBoostFactor / ship_mass).
         const SPEED_BOOST_FACTOR: u32 = 567;
-        let mut total_mass_add = 0.0;
         let mut prop_boosts: Vec<(f64, f64)> = Vec::new();
 
         for node in nodes.values() {
@@ -1345,7 +1402,6 @@ impl DogmaEngine {
             let sf = node.attr(&self.sde, attrs::SPEED_FACTOR);
             let sbf = node.attr(&self.sde, SPEED_BOOST_FACTOR);
             if sf > 0.0 && sbf > 0.0 {
-                total_mass_add += node.attr(&self.sde, attrs::MASS_ADDITION);
                 prop_boosts.push((sf, sbf));
             }
         }
@@ -1355,18 +1411,7 @@ impl DogmaEngine {
         }
 
         if let Some(ship) = nodes.get_mut(&NodeId::Ship) {
-            let mut ship_mass = ship.attr(&self.sde, attrs::MASS);
-            // Only add mass if not already added via a Dogma ModAdd modifier
-            let base_mass = ship
-                .base_attrs
-                .get(&attrs::MASS)
-                .copied()
-                .unwrap_or(ship_mass);
-            if (ship_mass - base_mass).abs() < 1.0 && total_mass_add > 0.0 {
-                ship_mass += total_mass_add;
-                ship.attrs.insert(attrs::MASS, ship_mass);
-            }
-
+            let ship_mass = ship.attr(&self.sde, attrs::MASS);
             if ship_mass > 0.0 {
                 let mut vel = ship.attr(&self.sde, attrs::MAX_VELOCITY);
                 for (sf, sbf) in prop_boosts {
