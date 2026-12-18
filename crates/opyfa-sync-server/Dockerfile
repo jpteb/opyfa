@@ -4,7 +4,7 @@ COPY Cargo.toml ./
 COPY crates ./crates
 RUN cargo build --release -p opyfa-sync-server
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/target/release/opyfa-sync-server /usr/local/bin/opyfa-sync-server
 ENV PORT=8787

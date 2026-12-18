@@ -35,12 +35,12 @@ jobs:
           wasm-bindgen target/wasm32-unknown-unknown/release/eve_dogma_wasm.wasm \
             --target web \
             --out-dir web-ui/src/wasm-pkg
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
           cache-dependency-path: web-ui/pnpm-lock.yaml
       - name: Install & build web-ui
