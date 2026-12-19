@@ -12,6 +12,8 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use wasm_bindgen::prelude::*;
 
+mod variant_diff;
+
 #[derive(Serialize)]
 struct SdeMetadataJs {
     build: u32,
@@ -363,6 +365,24 @@ impl WasmDogmaEngine {
             .map(|tid| self.summarize_type(tid))
             .collect();
         to_js(&variants)
+    }
+
+    /// Return differing dogma attributes between `base_type_id` (currently fitted) and each
+    /// candidate variant in `variant_type_ids`, formatted with units and better/worse sentiment.
+    pub fn get_variant_diffs(
+        &self,
+        base_type_id: u32,
+        variant_type_ids: Vec<u32>,
+    ) -> Result<JsValue, JsValue> {
+        let sde = self.engine.sde();
+        let mut out: BTreeMap<u32, Vec<variant_diff::VariantAttrDiffJs>> = BTreeMap::new();
+        for tid in variant_type_ids {
+            if tid == base_type_id {
+                continue;
+            }
+            out.insert(tid, variant_diff::compute_variant_diffs(sde, base_type_id, tid));
+        }
+        to_js(&out)
     }
 
     /// Return all published EVE Implant Sets grouped by family (Amulet, Ascendancy, Asklepian,

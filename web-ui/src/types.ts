@@ -180,6 +180,21 @@ export interface ItemSummary {
   calibration: number;
 }
 
+export interface VariantAttrDiff {
+  attribute_id: number;
+  label: string;
+  short_label: string;
+  base_value: number;
+  candidate_value: number;
+  base_formatted: string;
+  candidate_formatted: string;
+  delta_formatted: string;
+  /** +1 = candidate is better, -1 = candidate is worse, 0 = neutral */
+  sentiment: -1 | 0 | 1;
+  /** 1 = core stat, 2 = fitting/cost/secondary, 3 = heat/misc */
+  priority: number;
+}
+
 export interface ChargeGroup {
   label: string;
   sub_top_label: string | null;

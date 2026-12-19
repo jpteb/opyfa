@@ -13,6 +13,7 @@ import type {
   ShipStats,
   SkillProfile,
   SlotType,
+  VariantAttrDiff,
 } from '../types';
 
 export type CenterAdditionsHandlers = Omit<
@@ -71,6 +72,8 @@ interface CenterPaneProps {
   onDropItem: (item: ItemSummary) => void;
   getItemInfo: (typeId: number) => ItemSummary | null;
   getMetaVariants: (typeId: number) => ItemSummary[];
+  getVariantDiffs: (baseTypeId: number, variantTypeIds: number[]) => Record<number, VariantAttrDiff[]>;
+  previewVariantSwap: (indices: number[], newTypeId: number) => ShipStats | null;
   getCompatibleCharges: (typeId: number) => ItemSummary[];
   getGroupedCharges: (typeId: number) => GroupedCharges;
   getPrice: (typeId: number) => number | undefined;
@@ -165,6 +168,241 @@ function placeSubmenu(anchor: AnchorRect, width: number, estimatedHeight: number
   return { left, top };
 }
 
+interface FitImpactRow {
+  label: string;
+  base: string;
+  next: string;
+  delta: string;
+  sentiment: -1 | 0 | 1;
+  warning?: string;
+}
+
+function fmtSigned(val: number, decimals: number, unit = ''): string {
+  const sign = val > 0 ? '+' : '';
+  const num = Number(val.toFixed(decimals)).toString();
+  return `${sign}${num}${unit}`;
+}
+
+function fmtCapDuration(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return m > 0 ? `${m}m ${rem}s` : `${rem}s`;
+}
+
+function computeFitImpactRows(
+  base: ShipStats,
+  next: ShipStats,
+  priceDeltaTotal: number | null,
+): FitImpactRow[] {
+  const rows: FitImpactRow[] = [];
+
+  const cpuDiff = next.fitting.cpu_used - base.fitting.cpu_used;
+  const baseCpuOver = base.fitting.cpu_used > base.fitting.cpu_output + 1e-4;
+  const cpuOver = next.fitting.cpu_used > next.fitting.cpu_output + 1e-4;
+  if (Math.abs(cpuDiff) >= 0.05 || (cpuOver && !baseCpuOver)) {
+    rows.push({
+      label: 'CPU Used',
+      base: `${base.fitting.cpu_used.toFixed(1)}`,
+      next: `${next.fitting.cpu_used.toFixed(1)} / ${next.fitting.cpu_output.toFixed(0)} tf`,
+      delta: fmtSigned(cpuDiff, 1, ' tf'),
+      sentiment: cpuOver ? -1 : cpuDiff < 0 ? 1 : -1,
+      warning: cpuOver ? 'OVERLOAD' : undefined,
+    });
+  }
+
+  const pgDiff = next.fitting.power_used - base.fitting.power_used;
+  const basePgOver = base.fitting.power_used > base.fitting.power_output + 1e-4;
+  const pgOver = next.fitting.power_used > next.fitting.power_output + 1e-4;
+  if (Math.abs(pgDiff) >= 0.05 || (pgOver && !basePgOver)) {
+    rows.push({
+      label: 'Powergrid',
+      base: `${base.fitting.power_used.toFixed(1)}`,
+      next: `${next.fitting.power_used.toFixed(1)} / ${next.fitting.power_output.toFixed(0)} MW`,
+      delta: fmtSigned(pgDiff, 1, ' MW'),
+      sentiment: pgOver ? -1 : pgDiff < 0 ? 1 : -1,
+      warning: pgOver ? 'OVERLOAD' : undefined,
+    });
+  }
+
+  const calDiff = next.fitting.calibration_used - base.fitting.calibration_used;
+  const baseCalOver = base.fitting.calibration_used > base.fitting.calibration_output + 1e-4;
+  const calOver = next.fitting.calibration_used > next.fitting.calibration_output + 1e-4;
+  if (Math.abs(calDiff) >= 0.5 || (calOver && !baseCalOver)) {
+    rows.push({
+      label: 'Calibration',
+      base: `${Math.round(base.fitting.calibration_used)}`,
+      next: `${Math.round(next.fitting.calibration_used)} / ${Math.round(next.fitting.calibration_output)}`,
+      delta: fmtSigned(calDiff, 0),
+      sentiment: calOver ? -1 : calDiff < 0 ? 1 : -1,
+      warning: calOver ? 'OVERLOAD' : undefined,
+    });
+  }
+
+  const dpsDiff = next.offense.total_dps - base.offense.total_dps;
+  if (Math.abs(dpsDiff) >= 0.05) {
+    rows.push({
+      label: 'Total DPS',
+      base: `${base.offense.total_dps.toFixed(1)}`,
+      next: `${next.offense.total_dps.toFixed(1)}`,
+      delta: fmtSigned(dpsDiff, 1),
+      sentiment: dpsDiff > 0 ? 1 : -1,
+    });
+  }
+
+  const volDiff = next.offense.total_volley - base.offense.total_volley;
+  if (Math.abs(volDiff) >= 0.5) {
+    rows.push({
+      label: 'Volley',
+      base: formatCompactNum(base.offense.total_volley),
+      next: formatCompactNum(next.offense.total_volley),
+      delta: `${volDiff > 0 ? '+' : ''}${formatCompactNum(volDiff)}`,
+      sentiment: volDiff > 0 ? 1 : -1,
+    });
+  }
+
+  const baseMine = base.mining?.total_yield_m3s ?? 0;
+  const nextMine = next.mining?.total_yield_m3s ?? 0;
+  const mineDiff = nextMine - baseMine;
+  if (Math.abs(mineDiff) >= 0.05) {
+    rows.push({
+      label: 'Mining Yield',
+      base: `${baseMine.toFixed(1)} m³/s`,
+      next: `${nextMine.toFixed(1)} m³/s`,
+      delta: fmtSigned(mineDiff, 1, ' m³/s'),
+      sentiment: mineDiff > 0 ? 1 : -1,
+    });
+  }
+
+  const ehpDiff = next.defense.total_ehp - base.defense.total_ehp;
+  if (Math.abs(ehpDiff) >= 1) {
+    rows.push({
+      label: 'Total EHP',
+      base: formatCompactNum(base.defense.total_ehp),
+      next: formatCompactNum(next.defense.total_ehp),
+      delta: `${ehpDiff > 0 ? '+' : ''}${formatCompactNum(ehpDiff)}`,
+      sentiment: ehpDiff > 0 ? 1 : -1,
+    });
+  }
+
+  const tankDiff = next.defense.total_tank_ehps - base.defense.total_tank_ehps;
+  if (Math.abs(tankDiff) >= 0.1) {
+    rows.push({
+      label: 'Active Tank',
+      base: `${base.defense.total_tank_ehps.toFixed(1)}`,
+      next: `${next.defense.total_tank_ehps.toFixed(1)} EHP/s`,
+      delta: fmtSigned(tankDiff, 1),
+      sentiment: tankDiff > 0 ? 1 : -1,
+    });
+  }
+
+  // Capacitor stability or lifetime
+  const baseCap = base.capacitor;
+  const nextCap = next.capacitor;
+  if (baseCap.stable !== nextCap.stable) {
+    rows.push({
+      label: 'Capacitor',
+      base: baseCap.stable
+        ? `Stable ${(baseCap.stable_fraction * 100).toFixed(0)}%`
+        : fmtCapDuration(baseCap.time_to_empty_s ?? 0),
+      next: nextCap.stable
+        ? `Stable ${(nextCap.stable_fraction * 100).toFixed(0)}%`
+        : fmtCapDuration(nextCap.time_to_empty_s ?? 0),
+      delta: nextCap.stable ? 'Stable' : 'Unstable',
+      sentiment: nextCap.stable ? 1 : -1,
+    });
+  } else if (baseCap.stable && nextCap.stable) {
+    const pctDiff = (nextCap.stable_fraction - baseCap.stable_fraction) * 100;
+    if (Math.abs(pctDiff) >= 0.3) {
+      rows.push({
+        label: 'Cap Stable',
+        base: `${(baseCap.stable_fraction * 100).toFixed(1)}%`,
+        next: `${(nextCap.stable_fraction * 100).toFixed(1)}%`,
+        delta: fmtSigned(pctDiff, 1, '%'),
+        sentiment: pctDiff > 0 ? 1 : -1,
+      });
+    }
+  } else if (baseCap.time_to_empty_s != null && nextCap.time_to_empty_s != null) {
+    const secDiff = nextCap.time_to_empty_s - baseCap.time_to_empty_s;
+    if (Math.abs(secDiff) >= 1) {
+      rows.push({
+        label: 'Cap Lasts',
+        base: fmtCapDuration(baseCap.time_to_empty_s),
+        next: fmtCapDuration(nextCap.time_to_empty_s),
+        delta: `${secDiff > 0 ? '+' : '-'}${fmtCapDuration(Math.abs(secDiff))}`,
+        sentiment: secDiff > 0 ? 1 : -1,
+      });
+    }
+  }
+
+  const spdDiff = next.navigation.max_velocity_ms - base.navigation.max_velocity_ms;
+  if (Math.abs(spdDiff) >= 0.5) {
+    rows.push({
+      label: 'Max Speed',
+      base: `${Math.round(base.navigation.max_velocity_ms)}`,
+      next: `${Math.round(next.navigation.max_velocity_ms)} m/s`,
+      delta: fmtSigned(spdDiff, 0, ' m/s'),
+      sentiment: spdDiff > 0 ? 1 : -1,
+    });
+  }
+
+  const alignDiff = next.navigation.align_time_s - base.navigation.align_time_s;
+  if (Math.abs(alignDiff) >= 0.02) {
+    rows.push({
+      label: 'Align Time',
+      base: `${base.navigation.align_time_s.toFixed(2)} s`,
+      next: `${next.navigation.align_time_s.toFixed(2)} s`,
+      delta: fmtSigned(alignDiff, 2, ' s'),
+      sentiment: alignDiff < 0 ? 1 : -1,
+    });
+  }
+
+  const sigDiff = next.navigation.signature_radius_m - base.navigation.signature_radius_m;
+  if (Math.abs(sigDiff) >= 0.2) {
+    rows.push({
+      label: 'Sig Radius',
+      base: `${base.navigation.signature_radius_m.toFixed(1)} m`,
+      next: `${next.navigation.signature_radius_m.toFixed(1)} m`,
+      delta: fmtSigned(sigDiff, 1, ' m'),
+      sentiment: sigDiff < 0 ? 1 : -1,
+    });
+  }
+
+  const lockDiff = next.targeting.max_target_range_m - base.targeting.max_target_range_m;
+  if (Math.abs(lockDiff) >= 50) {
+    rows.push({
+      label: 'Lock Range',
+      base: formatRange(base.targeting.max_target_range_m, 0),
+      next: formatRange(next.targeting.max_target_range_m, 0),
+      delta: `${lockDiff > 0 ? '+' : '-'}${formatRange(Math.abs(lockDiff), 0)}`,
+      sentiment: lockDiff > 0 ? 1 : -1,
+    });
+  }
+
+  const scanDiff = next.targeting.scan_resolution_mm - base.targeting.scan_resolution_mm;
+  if (Math.abs(scanDiff) >= 0.5) {
+    rows.push({
+      label: 'Scan Res',
+      base: `${Math.round(base.targeting.scan_resolution_mm)} mm`,
+      next: `${Math.round(next.targeting.scan_resolution_mm)} mm`,
+      delta: fmtSigned(scanDiff, 0, ' mm'),
+      sentiment: scanDiff > 0 ? 1 : -1,
+    });
+  }
+
+  if (priceDeltaTotal !== null && Math.abs(priceDeltaTotal) >= 1) {
+    rows.push({
+      label: 'Est. Cost Δ',
+      base: '',
+      next: '',
+      delta: `${priceDeltaTotal > 0 ? '+' : '-'}${formatIsk(Math.abs(priceDeltaTotal))}`,
+      sentiment: priceDeltaTotal < 0 ? 1 : 0,
+    });
+  }
+
+  return rows;
+}
+
 export const CenterPane: React.FC<CenterPaneProps> = ({
   fit,
   stats,
@@ -203,6 +441,8 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
   onDropItem,
   getItemInfo,
   getMetaVariants,
+  getVariantDiffs,
+  previewVariantSwap,
   getGroupedCharges,
   getPrice,
   additions,
@@ -221,6 +461,14 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
   const [activeSubmenu, setActiveSubmenu] = useState<
     { kind: 'charge' | 'variations' | 'rah'; anchor: AnchorRect } | null
   >(null);
+  const [hoveredVariant, setHoveredVariant] = useState<{
+    variant: ItemSummary;
+    baseTypeId: number;
+    baseName: string;
+    targetIndices: number[];
+    diffs: VariantAttrDiff[];
+    anchor: AnchorRect;
+  } | null>(null);
   const [rahDraft, setRahDraft] = useState<[string, string, string, string]>(['15', '15', '15', '15']);
   const [activeChargeSub, setActiveChargeSub] = useState<
     { groupIndex: number; anchor: AnchorRect } | null
@@ -262,6 +510,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
     setContextMenu(null);
     setActiveSubmenu(null);
     setActiveChargeSub(null);
+    setHoveredVariant(null);
     setTabContextMenu(null);
   };
 
@@ -270,6 +519,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
       setContextMenu(null);
       setActiveSubmenu(null);
       setActiveChargeSub(null);
+      setHoveredVariant(null);
       setTabContextMenu(null);
     };
     window.addEventListener('click', close);
@@ -590,7 +840,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
 
     const varSubPos =
       activeSubmenu?.kind === 'variations'
-        ? placeSubmenu(activeSubmenu.anchor, 275, Math.min(360, variants.length * 28 + 30))
+        ? placeSubmenu(activeSubmenu.anchor, 345, Math.min(420, variants.length * 46 + 32))
         : null;
 
     const isRah = primaryInfo?.group_id === RAH_GROUP_ID && validTargets.length === 1;
@@ -610,6 +860,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
     const openRahSubmenu = (anchor: AnchorRect) => {
       setActiveSubmenu({ kind: 'rah', anchor });
       setActiveChargeSub(null);
+      setHoveredVariant(null);
       setRahDraft([
         String(Math.round(currentRah[0] * 100)),
         String(Math.round(currentRah[1] * 100)),
@@ -700,9 +951,11 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                 onMouseEnter={(e) => {
                   setActiveSubmenu({ kind: 'charge', anchor: toAnchor(e.currentTarget) });
                   setActiveChargeSub(null);
+                  setHoveredVariant(null);
                 }}
                 onClick={(e) => {
                   setActiveSubmenu({ kind: 'charge', anchor: toAnchor(e.currentTarget) });
+                  setHoveredVariant(null);
                 }}
               >
                 <span>
@@ -719,9 +972,11 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                 onMouseEnter={(e) => {
                   setActiveSubmenu({ kind: 'variations', anchor: toAnchor(e.currentTarget) });
                   setActiveChargeSub(null);
+                  setHoveredVariant(null);
                 }}
                 onClick={(e) => {
                   setActiveSubmenu({ kind: 'variations', anchor: toAnchor(e.currentTarget) });
+                  setHoveredVariant(null);
                 }}
               >
                 <span>Variations ({variants.length})</span>
@@ -737,6 +992,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
                   onMouseEnter={() => {
                     setActiveSubmenu(null);
                     setActiveChargeSub(null);
+                    setHoveredVariant(null);
                   }}
                   onClick={() => {
                     onSelectModules(sameTypeIndices);
@@ -987,33 +1243,28 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
           </div>
         )}
 
-        {/* Level-1 Submenu: Module Variations */}
+        {/* Level-1 Submenu: Module Variations (with differing stats + hover comparison card) */}
         {activeSubmenu?.kind === 'variations' && varSubPos && (
           <div
             className="context-menu ctx-submenu"
-            style={{ left: varSubPos.left, top: varSubPos.top, width: 275 }}
+            style={{ left: varSubPos.left, top: varSubPos.top, width: 345 }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="ctx-label">Variations ({variants.length})</div>
-            <div className="ctx-variants-list ctx-variants-tall">
-              {variants.map((v) => (
-                <button
-                  key={v.type_id}
-                  type="button"
-                  className={`ctx-item ${v.type_id === primaryMod.type_id ? 'current' : ''}`}
-                  onClick={() => {
-                    onSwapModulesVariant(validTargets, v.type_id);
-                    closeContextMenu();
-                  }}
-                >
-                  <span className="ctx-variant-name">{v.name}</span>
-                  <span className={`meta-chip ${metaBadgeClass(v.meta_group_name)}`}>
-                    {v.meta_group_name === 'T1' && v.meta_level > 0
-                      ? `M${v.meta_level}`
-                      : v.meta_group_name}
-                  </span>
-                </button>
-              ))}
+            <div className="ctx-label">
+              Variations ({variants.length}) · hover for full diff
+            </div>
+            <div
+              className="ctx-variants-list ctx-variants-tall"
+              onMouseLeave={() => setHoveredVariant(null)}
+            >
+              {renderVariantButtons(
+                variants,
+                primaryMod.type_id,
+                primaryInfo?.name ?? `Module #${primaryMod.type_id}`,
+                validTargets,
+                3,
+                closeContextMenu,
+              )}
             </div>
           </div>
         )}
@@ -1021,7 +1272,223 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
     );
   };
 
-  // Render mobile / touch drawer sheet (accordion-friendly equivalent)
+  // Shared renderer for variant buttons with inline differing-stat chips & hover comparison preview
+  const renderVariantButtons = (
+    variants: ItemSummary[],
+    baseTypeId: number,
+    baseName: string,
+    targetIndices: number[],
+    maxInlineChips: number,
+    onDone: () => void,
+  ) => {
+    const diffsByType = getVariantDiffs(
+      baseTypeId,
+      variants.map((v) => v.type_id),
+    );
+    const toAnchor = (el: HTMLElement): AnchorRect => {
+      const r = el.getBoundingClientRect();
+      const container = el.closest('.bottom-sheet, .ctx-submenu')?.getBoundingClientRect();
+      return {
+        left: (container?.left ?? r.left) - 8,
+        right: (container?.right ?? r.right) + 10,
+        top: r.top,
+        bottom: r.bottom,
+      };
+    };
+
+    return variants.map((v) => {
+      const isCurrent = v.type_id === baseTypeId;
+      const diffs = isCurrent ? [] : (diffsByType[v.type_id] ?? []);
+      const shownDiffs = diffs.slice(0, maxInlineChips);
+      const hiddenCount = Math.max(0, diffs.length - shownDiffs.length);
+      const price = getPrice(v.type_id);
+      const isHovered = hoveredVariant?.variant.type_id === v.type_id;
+
+      return (
+        <button
+          key={v.type_id}
+          type="button"
+          className={`ctx-item ctx-variant-row ${isCurrent ? 'current' : ''} ${isHovered ? 'var-hovered' : ''}`}
+          onMouseEnter={(e) => {
+            if (isCurrent) {
+              setHoveredVariant(null);
+            } else {
+              setHoveredVariant({
+                variant: v,
+                baseTypeId,
+                baseName,
+                targetIndices,
+                diffs,
+                anchor: toAnchor(e.currentTarget),
+              });
+            }
+          }}
+          onClick={() => {
+            onSwapModulesVariant(targetIndices, v.type_id);
+            onDone();
+          }}
+        >
+          <div className="ctx-variant-top">
+            <span className="ctx-variant-name">{v.name}</span>
+            <span className="ctx-variant-right">
+              {price != null && price > 0 && (
+                <span className="ctx-variant-price mono muted">{formatIsk(price)}</span>
+              )}
+              <span className={`meta-chip ${metaBadgeClass(v.meta_group_name)}`}>
+                {v.meta_group_name === 'T1' && v.meta_level > 0
+                  ? `M${v.meta_level}`
+                  : v.meta_group_name}
+              </span>
+            </span>
+          </div>
+          {isCurrent ? (
+            <div className="ctx-variant-diffs">
+              <span className="var-diff-chip current-tag">Currently fitted</span>
+            </div>
+          ) : shownDiffs.length > 0 ? (
+            <div className="ctx-variant-diffs mono">
+              {shownDiffs.map((d) => (
+                <span
+                  key={d.attribute_id}
+                  className={`var-diff-chip ${d.sentiment > 0 ? 'good' : d.sentiment < 0 ? 'bad' : 'neutral'}`}
+                  title={`${d.label}: ${d.base_formatted} → ${d.candidate_formatted} (${d.delta_formatted})`}
+                >
+                  {d.short_label} {d.delta_formatted}
+                </span>
+              ))}
+              {hiddenCount > 0 && (
+                <span className="var-diff-chip more">+{hiddenCount}</span>
+              )}
+            </div>
+          ) : (
+            <div className="ctx-variant-diffs">
+              <span className="var-diff-chip neutral">Identical base stats</span>
+            </div>
+          )}
+        </button>
+      );
+    });
+  };
+
+  // Floating desktop hover card showing full attribute differences + live fit impact preview
+  const renderVariantPreviewCard = () => {
+    if (!hoveredVariant || window.innerWidth < 820) return null;
+    const { variant, baseTypeId, baseName, targetIndices, diffs, anchor } = hoveredVariant;
+    const basePrice = getPrice(baseTypeId);
+    const candPrice = getPrice(variant.type_id);
+    const unitPriceDelta =
+      basePrice != null && candPrice != null ? candPrice - basePrice : null;
+    const totalPriceDelta =
+      unitPriceDelta != null ? unitPriceDelta * targetIndices.length : null;
+
+    const previewStats = stats ? previewVariantSwap(targetIndices, variant.type_id) : null;
+    const fitImpactRows =
+      stats && previewStats ? computeFitImpactRows(stats, previewStats, totalPriceDelta) : [];
+
+    const estHeight = Math.min(
+      520,
+      110 + Math.min(diffs.length, 10) * 20 + Math.min(fitImpactRows.length, 10) * 20,
+    );
+    const pos = placeSubmenu(anchor, 330, estHeight);
+
+    return (
+      <div
+        className="variant-preview-card"
+        style={{ left: pos.left, top: pos.top }}
+        role="tooltip"
+      >
+        <div className="vp-header">
+          <div className="vp-title-row">
+            <span className="vp-title">{variant.name}</span>
+            <span className={`meta-chip ${metaBadgeClass(variant.meta_group_name)}`}>
+              {variant.meta_group_name === 'T1' && variant.meta_level > 0
+                ? `M${variant.meta_level}`
+                : variant.meta_group_name}
+            </span>
+          </div>
+          <div className="vp-subtitle muted">
+            vs. {baseName}
+            {targetIndices.length > 1 ? ` (${targetIndices.length}× slots)` : ''}
+          </div>
+        </div>
+
+        <div className="vp-section">
+          <div className="vp-section-title">Module Stat Differences</div>
+          {diffs.length > 0 ? (
+            <table className="vp-table mono">
+              <tbody>
+                {diffs.slice(0, 12).map((d) => (
+                  <tr key={d.attribute_id}>
+                    <td className="vp-col-label">{d.label}</td>
+                    <td className="vp-col-vals muted">
+                      {d.base_formatted} → <span className="vp-cand">{d.candidate_formatted}</span>
+                    </td>
+                    <td
+                      className={`vp-col-delta ${d.sentiment > 0 ? 'delta-pos' : d.sentiment < 0 ? 'delta-neg' : 'muted'}`}
+                    >
+                      {d.delta_formatted}
+                    </td>
+                  </tr>
+                ))}
+                {unitPriceDelta !== null && Math.abs(unitPriceDelta) >= 1 && (
+                  <tr className="vp-price-row">
+                    <td className="vp-col-label">Unit Price</td>
+                    <td className="vp-col-vals muted">
+                      {formatIsk(basePrice!)} → <span className="vp-cand">{formatIsk(candPrice!)}</span>
+                    </td>
+                    <td className={`vp-col-delta ${unitPriceDelta < 0 ? 'delta-pos' : 'muted'}`}>
+                      {unitPriceDelta > 0 ? '+' : '-'}
+                      {formatIsk(Math.abs(unitPriceDelta))}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          ) : (
+            <div className="muted" style={{ fontSize: 11, padding: '2px 0' }}>
+              No differing dogma attributes.
+            </div>
+          )}
+        </div>
+
+        {fitImpactRows.length > 0 && (
+          <div className="vp-section vp-fit-section">
+            <div className="vp-section-title">
+              Fit Impact{targetIndices.length > 1 ? ` (${targetIndices.length}× swapped)` : ''}
+            </div>
+            <table className="vp-table mono">
+              <tbody>
+                {fitImpactRows.map((row) => (
+                  <tr key={row.label}>
+                    <td className="vp-col-label">
+                      {row.label}
+                      {row.warning && <span className="vp-overload">{row.warning}</span>}
+                    </td>
+                    <td className="vp-col-vals muted">
+                      {row.base ? (
+                        <>
+                          {row.base} → <span className="vp-cand">{row.next}</span>
+                        </>
+                      ) : (
+                        ''
+                      )}
+                    </td>
+                    <td
+                      className={`vp-col-delta ${row.sentiment > 0 ? 'delta-pos' : row.sentiment < 0 ? 'delta-neg' : 'muted'}`}
+                    >
+                      {row.delta}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Render mobile / touch & ⋯ action sheet drawer (with inline variant stat diffs + desktop hover preview)
   const renderMobileSheet = (indices: number[]) => {
     const primaryIdx = indices[0];
     const data = getMenuContextData(primaryIdx, indices);
@@ -1029,6 +1496,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
     const closeFn = () => {
       setMobileSheetIndices(null);
       setMobileExpandedGroup(null);
+      setHoveredVariant(null);
     };
 
     return (
@@ -1163,26 +1631,21 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
 
         {data.variants.length > 1 && (
           <div className="ctx-section">
-            <span className="ctx-label">Variations ({data.variants.length})</span>
-            <div className="ctx-variants-list">
-              {data.variants.map((v) => (
-                <button
-                  key={v.type_id}
-                  type="button"
-                  className={`ctx-item ${v.type_id === data.primaryMod.type_id ? 'current' : ''}`}
-                  onClick={() => {
-                    onSwapModulesVariant(data.validTargets, v.type_id);
-                    closeFn();
-                  }}
-                >
-                  <span className="ctx-variant-name">{v.name}</span>
-                  <span className={`meta-chip ${metaBadgeClass(v.meta_group_name)}`}>
-                    {v.meta_group_name === 'T1' && v.meta_level > 0
-                      ? `M${v.meta_level}`
-                      : v.meta_group_name}
-                  </span>
-                </button>
-              ))}
+            <span className="ctx-label">
+              Variations ({data.variants.length}) · differing stats vs. current
+            </span>
+            <div
+              className="ctx-variants-list ctx-variants-sheet"
+              onMouseLeave={() => setHoveredVariant(null)}
+            >
+              {renderVariantButtons(
+                data.variants,
+                data.primaryMod.type_id,
+                data.primaryInfo?.name ?? `Module #${data.primaryMod.type_id}`,
+                data.validTargets,
+                4,
+                closeFn,
+              )}
             </div>
           </div>
         )}
@@ -1769,6 +2232,7 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
           onClick={() => {
             setMobileSheetIndices(null);
             setMobileExpandedGroup(null);
+            setHoveredVariant(null);
           }}
         >
           <div className="bottom-sheet" onClick={(e) => e.stopPropagation()}>
@@ -1776,6 +2240,9 @@ export const CenterPane: React.FC<CenterPaneProps> = ({
           </div>
         </div>
       )}
+
+      {/* Floating Variant Stat Diff & Live Fit Impact Preview Card */}
+      {renderVariantPreviewCard()}
     </main>
   );
 };

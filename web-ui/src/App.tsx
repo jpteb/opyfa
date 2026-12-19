@@ -58,6 +58,7 @@ import type {
   ShipStats,
   SkillProfile,
   SlotType,
+  VariantAttrDiff,
   ZipImportResult,
 } from './types';
 import { computeFitContentHash, findDuplicateFit } from './utils/fitHash';
@@ -693,6 +694,21 @@ export function App() {
     (typeId: number): ItemSummary[] => {
       if (!engine) return [];
       return engine.get_meta_variants(typeId) as ItemSummary[];
+    },
+    [engine],
+  );
+
+  const getVariantDiffs = useCallback(
+    (baseTypeId: number, variantTypeIds: number[]): Record<number, VariantAttrDiff[]> => {
+      if (!engine || variantTypeIds.length === 0) return {};
+      try {
+        return engine.get_variant_diffs(baseTypeId, new Uint32Array(variantTypeIds)) as Record<
+          number,
+          VariantAttrDiff[]
+        >;
+      } catch {
+        return {};
+      }
     },
     [engine],
   );
@@ -1511,6 +1527,30 @@ export function App() {
     [getCompatibleCharges, updateActiveFit, enforceModuleActivationRules],
   );
 
+  const previewVariantSwap = useCallback(
+    (indices: number[], newTypeId: number): ShipStats | null => {
+      if (!engine || !activeFit || indices.length === 0) return null;
+      const idxSet = new Set(indices);
+      const newCompat = new Set(getCompatibleCharges(newTypeId).map((c) => c.type_id));
+      const updated = activeFit.modules.map((m, i) => {
+        if (!idxSet.has(i)) return m;
+        const keepCharge =
+          m.charge_type_id != null && newCompat.has(m.charge_type_id) ? m.charge_type_id : null;
+        return { ...m, type_id: newTypeId, charge_type_id: keepCharge };
+      });
+      const hypothetical: FitState = {
+        ...activeFit,
+        modules: enforceModuleActivationRules(updated, indices),
+      };
+      try {
+        return engine.calculate_fit_with_context(hypothetical, library.fits) as ShipStats;
+      } catch {
+        return null;
+      }
+    },
+    [engine, activeFit, library.fits, getCompatibleCharges, enforceModuleActivationRules],
+  );
+
   const handleDuplicateModule = useCallback(
     (idx: number) => {
       if (!activeFit) return;
@@ -2190,6 +2230,8 @@ export function App() {
             onDropItem={handleAddItemToFit}
             getItemInfo={getItemInfo}
             getMetaVariants={getMetaVariants}
+            getVariantDiffs={getVariantDiffs}
+            previewVariantSwap={previewVariantSwap}
             getCompatibleCharges={getCompatibleCharges}
             getGroupedCharges={getGroupedCharges}
             getPrice={getPrice}
