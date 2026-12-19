@@ -2,6 +2,7 @@
 
 use eve_dogma_core::{
     constants::{attrs, categories, effects},
+    graph::{evaluate_graph_series, GraphRequest, GraphSeries},
     DogmaEngine, FitState, SdeBundle, SlotType, StatsDelta,
 };
 use eve_fit_formats::{
@@ -857,6 +858,29 @@ impl WasmDogmaEngine {
             .engine
             .calculate_with_external(&fit, &proj_fits, &cmd_fits);
         to_js(&stats)
+    }
+
+    /// Evaluate Pyfa-style combat & capacitor graph series for `source_fits_js` (`FitState[]`)
+    /// given `library_fits_js` (for resolving projected/command links) and `request_js` (`GraphRequest`).
+    pub fn compute_fit_graphs(
+        &self,
+        source_fits_js: JsValue,
+        library_fits_js: JsValue,
+        request_js: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        let source_fits: Vec<FitState> = from_js(source_fits_js)?;
+        let library_fits: Vec<FitState> = from_js(library_fits_js)?;
+        let req: GraphRequest = from_js(request_js)?;
+
+        let mut series: Vec<GraphSeries> = Vec::with_capacity(source_fits.len());
+        for fit in &source_fits {
+            let (proj_fits, cmd_fits) = resolve_external_fits(fit, &library_fits);
+            let (_, profile) = self
+                .engine
+                .calculate_with_graph_profile(fit, &proj_fits, &cmd_fits);
+            series.push(evaluate_graph_series(&profile, &req));
+        }
+        to_js(&series)
     }
 
     /// Compare a fit evaluated against `self` (current SDE) vs `baseline` (comparison SDE).

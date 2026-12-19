@@ -54,6 +54,7 @@ pub mod groups {
     pub const STASIS_WEB: u32 = 65;
     pub const WARP_DISRUPT_FIELD_GENERATOR: u32 = 899;
     pub const STASIS_GRAPPLER: u32 = 1672;
+    pub const TARGET_PAINTER: u32 = 379;
     pub const MINING_CRYSTAL: u32 = 482;
     pub const MERCOXIT_MINING_CRYSTAL: u32 = 663;
 }
@@ -165,6 +166,8 @@ pub mod attrs {
     pub const CLOAKING_TARGETING_DELAY_BONUS: u32 = 619; // Cloaking skill delay % bonus
     pub const AOE_VELOCITY: u32 = 653; // Missile explosion velocity in m/s
     pub const AOE_CLOUD_SIZE: u32 = 654; // Missile explosion radius in m
+    pub const AOE_DAMAGE_REDUCTION_FACTOR: u32 = 1353; // Missile DRF exponent
+    pub const AOE_DAMAGE_REDUCTION_SENSITIVITY: u32 = 1354; // Legacy sensitivity (5.5)
     pub const FALLOFF_MULTIPLIER: u32 = 517;
     pub const FALLOFF_EFFECTIVENESS: u32 = 2044; // EWAR/Neut/Remote Rep falloff in m
     pub const CHARGE_SIZE: u32 = 128;
@@ -191,6 +194,8 @@ pub mod attrs {
     // Drones & Fighters
     pub const DRONE_CAPACITY: u32 = 283;
     pub const MAX_ACTIVE_DRONES: u32 = 352;
+    pub const DRONE_CONTROL_DISTANCE: u32 = 458;
+    pub const ENTITY_CRUISE_SPEED: u32 = 508;
     pub const DRONE_BANDWIDTH: u32 = 1271;
     pub const DRONE_BANDWIDTH_USED: u32 = 1272;
     pub const FIGHTER_CAPACITY: u32 = 2055;

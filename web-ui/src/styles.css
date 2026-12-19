@@ -3090,3 +3090,324 @@ body,
   color: #fca5a5;
   border: 1px solid rgba(239, 68, 68, 0.45);
 }
+
+/* Pyfa-Style Fit Graphs Modal */
+.graph-modal {
+  max-width: 920px;
+  max-height: 92vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.graph-header-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.graph-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.graph-kind-tabs {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.graph-tab {
+  background: var(--bg-2);
+  color: var(--text-1);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 4px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.graph-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-0);
+}
+
+.graph-tab.active {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.55);
+  font-weight: 600;
+}
+
+.graph-axis-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.graph-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.graph-num-input {
+  width: 72px;
+  background: var(--bg-0);
+  color: var(--text-0);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.graph-canvas-wrap {
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px;
+}
+
+.graph-svg-container {
+  position: relative;
+  width: 100%;
+}
+
+.graph-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.graph-tick-label {
+  fill: #94a3b8;
+  font-size: 10px;
+  font-family: var(--font-mono);
+}
+
+.graph-axis-title {
+  fill: #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.graph-ref-label {
+  fill: rgba(250, 204, 21, 0.78);
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+}
+
+.graph-tooltip {
+  position: absolute;
+  top: 12px;
+  pointer-events: none;
+  background: rgba(11, 17, 27, 0.94);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 6px 9px;
+  font-size: 10.5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+  min-width: 195px;
+  max-width: 310px;
+}
+
+.graph-tooltip.right {
+  right: 16px;
+}
+
+.graph-tooltip.left {
+  left: 68px;
+}
+
+.graph-tooltip-x {
+  color: var(--text-1);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 3px;
+  margin-bottom: 4px;
+}
+
+.graph-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1.5px 0;
+}
+
+.graph-tooltip-name {
+  flex: 1;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-tooltip-val {
+  font-weight: 600;
+  color: var(--text-0);
+  white-space: nowrap;
+}
+
+.graph-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.graph-controls-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 10px;
+}
+
+@media (max-width: 780px) {
+  .graph-controls-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.graph-panel {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.graph-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.graph-panel-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.graph-add-fit-row select {
+  max-width: 210px;
+}
+
+.graph-fit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 155px;
+  overflow-y: auto;
+}
+
+.graph-fit-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 4px 7px;
+}
+
+.graph-fit-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.graph-fit-name {
+  font-size: 11.5px;
+  color: var(--text-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-fit-sub {
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-ewar-tag {
+  color: #38bdf8;
+}
+
+.graph-target-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.graph-target-select-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.graph-target-select-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.graph-params-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
+  gap: 6px 10px;
+}
+
+.graph-param {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10.5px;
+}
+
+.graph-param .graph-num-input {
+  width: 100%;
+}
+
+.graph-mini-link {
+  margin-left: 5px;
+  background: none;
+  border: none;
+  padding: 0;
+  color: #38bdf8;
+  font-size: 10px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.graph-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-top: 2px;
+  border-top: 1px solid var(--border);
+}
+
+.graph-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-1);
+  cursor: pointer;
+}

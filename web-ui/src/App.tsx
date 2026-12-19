@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CenterPane } from './components/CenterPane';
+import { FitGraphsModal } from './components/FitGraphsModal';
 import { LeftPane, type LeftTab } from './components/LeftPane';
 import {
   ImportFitModal,
@@ -45,6 +46,8 @@ import type {
   FittedModule,
   FitLibrary,
   FitState,
+  GraphRequest,
+  GraphSeries,
   GroupedCharges,
   HistoricalSdeCatalog,
   HistoricalSdeCatalogEntry,
@@ -136,6 +139,7 @@ export function App() {
   // Modals
   const [showImportModal, setShowImportModal] = useState(false);
   const [showCompareFitsModal, setShowCompareFitsModal] = useState(false);
+  const [showGraphsModal, setShowGraphsModal] = useState(false);
   const [compareForcedLeftBuild, setCompareForcedLeftBuild] = useState<number | null>(null);
   const [compareForcedRightBuild, setCompareForcedRightBuild] = useState<number | null>(null);
   const [showLocalEsiModal, setShowLocalEsiModal] = useState(false);
@@ -647,6 +651,19 @@ export function App() {
       }
     },
     [library.fits],
+  );
+
+  const computeFitGraphs = useCallback(
+    (sourceFits: FitState[], req: GraphRequest): GraphSeries[] => {
+      if (!engine || sourceFits.length === 0) return [];
+      try {
+        return engine.compute_fit_graphs(sourceFits, library.fits, req) as GraphSeries[];
+      } catch (e) {
+        console.error('Graph calculation error:', e);
+        return [];
+      }
+    },
+    [engine, library.fits],
   );
 
   // Real-time WASM calculation (resolving saved Projected & Command fits)
@@ -2036,6 +2053,7 @@ export function App() {
           setCompareForcedRightBuild(null);
           setShowCompareFitsModal(true);
         }}
+        onOpenGraphs={() => setShowGraphsModal(true)}
         onOpenLocalEsi={() => setShowLocalEsiModal(true)}
         onOpenCloudSync={() => setShowCloudSyncModal(true)}
         onExportZip={handleExportZip}
@@ -2592,6 +2610,17 @@ export function App() {
             setShowOlderSdeModal(true);
           }}
           onClose={() => setShowCompareFitsModal(false)}
+        />
+      )}
+
+      {showGraphsModal && (
+        <FitGraphsModal
+          fits={library.fits}
+          activeFitId={activeFitId}
+          getShipName={getShipName}
+          calculateFitStats={(f) => (engine ? calculateFitWithEngine(engine, f) : null)}
+          computeGraphs={computeFitGraphs}
+          onClose={() => setShowGraphsModal(false)}
         />
       )}
 

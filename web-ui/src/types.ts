@@ -415,3 +415,62 @@ export interface ZipImportResult {
   used_manifest: boolean;
   warnings: string[];
 }
+
+export type GraphKind =
+  | 'AppliedDps'
+  | 'AppliedVolley'
+  | 'ApplicationEfficiency'
+  | 'CumulativeDamage'
+  | 'TimeToKill'
+  | 'CapacitorPct'
+  | 'CapacitorGj';
+
+export type GraphXAxis = 'DistanceKm' | 'TargetSpeedMs' | 'TargetSigM' | 'TimeS';
+
+export interface GraphTargetProfile {
+  sig_radius_m: number;
+  velocity_ms: number;
+  angle_deg: number;
+  attacker_velocity_ms: number;
+  attacker_angle_deg: number;
+  distance_km: number;
+  use_target_resists: boolean;
+  resist_em: number;
+  resist_thermal: number;
+  resist_kinetic: number;
+  resist_explosive: number;
+  shield_hp: number;
+  armor_hp: number;
+  hull_hp: number;
+  shield_resists?: [number, number, number, number] | null;
+  armor_resists?: [number, number, number, number] | null;
+  hull_resists?: [number, number, number, number] | null;
+  target_ehp: number;
+  target_tank_ehps: number;
+  apply_fit_ewar: boolean;
+  include_reloads: boolean;
+}
+
+export interface GraphRequest {
+  kind: GraphKind;
+  x_axis: GraphXAxis;
+  x_min: number;
+  x_max: number;
+  steps: number;
+  target: GraphTargetProfile;
+}
+
+export interface GraphSeries {
+  fit_id: string;
+  fit_name: string;
+  ship_name: string;
+  ideal_dps: number;
+  ideal_volley: number;
+  max_weapon_range_km: number;
+  cap_stable: boolean;
+  cap_stable_pct: number;
+  cap_time_to_empty_s: number | null;
+  ewar_summary: string[];
+  xs: number[];
+  ys: (number | null)[];
+}

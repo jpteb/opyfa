@@ -283,6 +283,151 @@ pub fn simulate_capacitor(
     }
 }
 
+/// Simulate capacitor over `[0, max_time_s]` and return sampled `(time_s, cap_gj)` points
+/// (including discrete drains, closed-form recharge curves, and cap booster injections/reloads).
+pub fn simulate_capacitor_trace(
+    capacity: f64,
+    recharge_time_s: f64,
+    consumers: &[CapConsumer],
+    max_time_s: f64,
+    steps: usize,
+) -> Vec<(f64, f64)> {
+    let steps = steps.clamp(20, 600);
+    let max_time_s = max_time_s.max(1.0);
+    if capacity <= 0.0 {
+        return (0..=steps)
+            .map(|i| (max_time_s * (i as f64) / (steps as f64), 0.0))
+            .collect();
+    }
+
+    let mut heap = BinaryHeap::new();
+    for c in consumers {
+        if c.cycle_time_s <= 0.0 || c.cap_need.abs() <= 1e-9 {
+            continue;
+        }
+        let cycle_ms = (c.cycle_time_s * 1000.0).round().max(1.0) as u64;
+        let reload_ms = (c.reload_time_s.max(0.0) * 1000.0).round() as u64;
+        heap.push(CapEvent {
+            time_ms: 0,
+            cycle_ms,
+            cap_need: c.cap_need,
+            shot: 0,
+            clip_size: c.clip_size,
+            reload_ms,
+            is_injector: c.is_injector,
+        });
+    }
+
+    if heap.is_empty() {
+        return (0..=steps)
+            .map(|i| (max_time_s * (i as f64) / (steps as f64), capacity))
+            .collect();
+    }
+
+    let mut cap = capacity;
+    let mut last_time_ms: u64 = 0;
+    let mut awaiting_injectors: Vec<CapEvent> = Vec::new();
+    let mut points = Vec::with_capacity(steps + 1);
+    let mut depleted = false;
+
+    for i in 0..=steps {
+        let target_s = max_time_s * (i as f64) / (steps as f64);
+        let target_ms = (target_s * 1000.0).round() as u64;
+
+        if depleted {
+            points.push((target_s, 0.0));
+            continue;
+        }
+
+        while let Some(&top) = heap.peek() {
+            if top.time_ms > target_ms {
+                break;
+            }
+            let ev = heap.pop().unwrap();
+            if ev.time_ms > last_time_ms {
+                let dt_s = (ev.time_ms - last_time_ms) as f64 / 1000.0;
+                cap = regen_cap(cap, capacity, recharge_time_s, dt_s);
+                last_time_ms = ev.time_ms;
+            }
+
+            if ev.is_injector && cap - ev.cap_need > capacity {
+                awaiting_injectors.push(ev);
+                continue;
+            }
+
+            if ev.cap_need > cap && cap < capacity {
+                while !awaiting_injectors.is_empty() && ev.cap_need > cap && cap < capacity {
+                    let needed = (ev.cap_need - cap).min(capacity - cap);
+                    let best_idx = awaiting_injectors
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, inj)| -inj.cap_need >= needed)
+                        .min_by(|(_, a), (_, b)| {
+                            (-a.cap_need)
+                                .partial_cmp(&(-b.cap_need))
+                                .unwrap_or(Ordering::Equal)
+                        })
+                        .or_else(|| {
+                            awaiting_injectors.iter().enumerate().max_by(|(_, a), (_, b)| {
+                                (-a.cap_need)
+                                    .partial_cmp(&(-b.cap_need))
+                                    .unwrap_or(Ordering::Equal)
+                            })
+                        })
+                        .map(|(idx, _)| idx);
+                    let Some(idx) = best_idx else { break };
+                    let inj = awaiting_injectors.swap_remove(idx);
+                    cap = (cap - inj.cap_need).min(capacity);
+                    schedule_next(&mut heap, inj, ev.time_ms);
+                }
+            }
+
+            cap -= ev.cap_need;
+            if cap > capacity {
+                cap = capacity;
+            }
+            if cap < 0.0 {
+                cap = 0.0;
+                depleted = true;
+                break;
+            }
+
+            while !awaiting_injectors.is_empty() && cap < capacity {
+                let room = capacity - cap;
+                let best_idx = awaiting_injectors
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, inj)| -inj.cap_need <= room)
+                    .max_by(|(_, a), (_, b)| {
+                        (-a.cap_need)
+                            .partial_cmp(&(-b.cap_need))
+                            .unwrap_or(Ordering::Equal)
+                    })
+                    .map(|(idx, _)| idx);
+                let Some(idx) = best_idx else { break };
+                let inj = awaiting_injectors.swap_remove(idx);
+                cap = (cap - inj.cap_need).min(capacity);
+                schedule_next(&mut heap, inj, ev.time_ms);
+            }
+
+            schedule_next(&mut heap, ev, ev.time_ms);
+        }
+
+        if depleted {
+            points.push((target_s, 0.0));
+        } else {
+            if target_ms > last_time_ms {
+                let dt_s = (target_ms - last_time_ms) as f64 / 1000.0;
+                cap = regen_cap(cap, capacity, recharge_time_s, dt_s);
+                last_time_ms = target_ms;
+            }
+            points.push((target_s, cap.clamp(0.0, capacity)));
+        }
+    }
+
+    points
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

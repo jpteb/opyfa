@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::cap_sim::{simulate_capacitor, CapConsumer};
 use crate::constants::{attrs, categories, effects, groups};
 use crate::fit::{FitState, ModuleState, SlotType};
+use crate::graph::{FitCombatProfile, OffensiveEwar, WeaponProfile};
 use crate::heat_sim::{default_heat_attenuation, simulate_rack_heat, RackHeatConfig, RackHeatModule};
 use crate::sde::{ModifierDomain, ModifierFunc, ModifierOp, SdeBundle};
 use crate::stats::{
@@ -286,6 +287,18 @@ impl DogmaEngine {
         projected_source_fits: &[(FitState, u32)],
         command_source_fits: &[(FitState, u32)],
     ) -> ShipStats {
+        self.calculate_with_graph_profile(fit, projected_source_fits, command_source_fits)
+            .0
+    }
+
+    /// Evaluate a `FitState` and also return the solved `FitCombatProfile` (per-weapon profiles,
+    /// offensive EWAR, and capacitor consumers) for Fit Graphs.
+    pub fn calculate_with_graph_profile(
+        &self,
+        fit: &FitState,
+        projected_source_fits: &[(FitState, u32)],
+        command_source_fits: &[(FitState, u32)],
+    ) -> (ShipStats, FitCombatProfile) {
         let mut warnings = Vec::new();
 
         // Check hull existence (missing-type graceful degradation)
@@ -297,11 +310,12 @@ impl DogmaEngine {
                     fit.ship_type_id, self.sde.build, self.sde.label
                 ),
             });
-            return ShipStats {
+            let ship_name = format!("Unknown Hull #{}", fit.ship_type_id);
+            let stats = ShipStats {
                 sde_build: self.sde.build,
                 sde_label: self.sde.label.clone(),
                 ship_type_id: fit.ship_type_id,
-                ship_name: format!("Unknown Hull #{}", fit.ship_type_id),
+                ship_name: ship_name.clone(),
                 fitting: FittingResources::default(),
                 offense: OffenseStats::default(),
                 mining: MiningStats::default(),
@@ -323,6 +337,17 @@ impl DogmaEngine {
                     .collect(),
                 warnings,
             };
+            let profile = FitCombatProfile {
+                fit_id: fit.id.clone(),
+                fit_name: fit.name.clone(),
+                ship_name,
+                stats: stats.clone(),
+                weapons: Vec::new(),
+                ewar: Vec::new(),
+                cap_consumers: Vec::new(),
+                max_weapon_range_m: 0.0,
+            };
+            return (stats, profile);
         };
 
         // 1. Build simulation node graph
@@ -332,6 +357,7 @@ impl DogmaEngine {
         let mut char_base = HashMap::new();
         char_base.insert(attrs::MAX_ACTIVE_DRONES, 0.0);
         char_base.insert(attrs::MAX_LOCKED_TARGETS, 2.0);
+        char_base.insert(attrs::DRONE_CONTROL_DISTANCE, 20_000.0);
         nodes.insert(
             NodeId::Char,
             ItemNode {
@@ -1709,7 +1735,7 @@ impl DogmaEngine {
         module_available: &[bool],
         rah_res: Option<[f64; 4]>,
         mut warnings: Vec<FitWarning>,
-    ) -> ShipStats {
+    ) -> (ShipStats, FitCombatProfile) {
         let ship = &nodes[&NodeId::Ship];
         let char_node = &nodes[&NodeId::Char];
 
@@ -1749,6 +1775,9 @@ impl DogmaEngine {
         let mut offense = OffenseStats::default();
         let mut mining = MiningStats::default();
         let mut cap_consumers: Vec<CapConsumer> = Vec::new();
+        let mut graph_weapons: Vec<WeaponProfile> = Vec::new();
+        let mut graph_ewar: Vec<OffensiveEwar> = Vec::new();
+        let mut max_weapon_range_m = 0.0_f64;
         let mut shield_boost_hps = 0.0;
         let mut armor_repair_hps = 0.0;
         let mut hull_repair_hps = 0.0;
@@ -1845,6 +1874,13 @@ impl DogmaEngine {
             // Weapon DPS & Volley
             let mut mod_dps = 0.0;
             let mut mod_volley = 0.0;
+            let mut mod_em_v = 0.0;
+            let mut mod_therm_v = 0.0;
+            let mut mod_kin_v = 0.0;
+            let mut mod_exp_v = 0.0;
+            let mut mod_baked_spool_mult = 1.0;
+            let mut mod_spool_per_cycle = 0.0;
+            let mut mod_spool_max = 0.0;
             if eff_state.is_active_or_higher() && (is_turret || is_launcher) && cycle_time_s > 0.0 {
                 let (em, therm, kin, exp) = if let Some(cn) = charge_node {
                     (
@@ -1877,9 +1913,14 @@ impl DogmaEngine {
 
                 // Triglavian spool-up
                 let spool_max = node.attr(&self.sde, attrs::DAMAGE_MULTIPLIER_BONUS_MAX);
+                let spool_per_cycle = node.attr(&self.sde, attrs::DAMAGE_MULTIPLIER_BONUS_PER_CYCLE);
                 if spool_max > 0.0 {
                     let factor = m.spool_factor.unwrap_or(0.0).clamp(0.0, 1.0);
-                    dmg_mult *= 1.0 + factor * spool_max;
+                    let mult = 1.0 + factor * spool_max;
+                    dmg_mult *= mult;
+                    mod_baked_spool_mult = mult;
+                    mod_spool_per_cycle = spool_per_cycle;
+                    mod_spool_max = spool_max;
                 }
 
                 let em_v = em * dmg_mult;
@@ -1887,6 +1928,10 @@ impl DogmaEngine {
                 let kin_v = kin * dmg_mult;
                 let exp_v = exp * dmg_mult;
 
+                mod_em_v = em_v;
+                mod_therm_v = therm_v;
+                mod_kin_v = kin_v;
+                mod_exp_v = exp_v;
                 mod_volley = em_v + therm_v + kin_v + exp_v;
                 mod_dps = mod_volley / cycle_time_s;
 
@@ -1910,6 +1955,10 @@ impl DogmaEngine {
                 let exp = node.attr(&self.sde, attrs::EXPLOSIVE_DAMAGE).max(0.0);
                 let raw_volley = em + therm + kin + exp;
                 if raw_volley > 0.0 {
+                    mod_em_v = em;
+                    mod_therm_v = therm;
+                    mod_kin_v = kin;
+                    mod_exp_v = exp;
                     mod_volley = raw_volley;
                     mod_dps = raw_volley / cycle_time_s;
                     offense.smartbomb_dps += mod_dps;
@@ -2318,6 +2367,88 @@ impl DogmaEngine {
                 (String::new(), String::new())
             };
 
+            // Record solved weapon / offensive EWAR profile for Fit Graphs
+            if eff_state.is_active_or_higher() {
+                if mod_volley > 0.0 && cycle_time_s > 0.0 {
+                    if is_turret {
+                        let reach = optimal_m + 2.0 * falloff_m;
+                        max_weapon_range_m = max_weapon_range_m.max(reach);
+                        graph_weapons.push(WeaponProfile::Turret {
+                            em: mod_em_v,
+                            thermal: mod_therm_v,
+                            kinetic: mod_kin_v,
+                            explosive: mod_exp_v,
+                            baked_spool_mult: mod_baked_spool_mult,
+                            spool_per_cycle: mod_spool_per_cycle,
+                            spool_max: mod_spool_max,
+                            cycle_time_s,
+                            clip_size: charge_count,
+                            reload_time_s,
+                            optimal_m,
+                            falloff_m,
+                            tracking,
+                        });
+                    } else if is_launcher {
+                        if let Some(cn) = charge_node {
+                            let m_vel = cn.attr(&self.sde, attrs::MAX_VELOCITY);
+                            let m_flight_s = cn.attr(&self.sde, attrs::EXPLOSION_DELAY) / 1000.0;
+                            let m_exp_rad = cn.attr(&self.sde, attrs::AOE_CLOUD_SIZE).max(1.0);
+                            let m_exp_vel = cn.attr(&self.sde, attrs::AOE_VELOCITY).max(1.0);
+                            let raw_drf = cn.attr(&self.sde, attrs::AOE_DAMAGE_REDUCTION_FACTOR);
+                            let drf = if raw_drf > 0.1 { raw_drf } else { 0.682 };
+                            max_weapon_range_m = max_weapon_range_m.max(m_vel * m_flight_s);
+                            graph_weapons.push(WeaponProfile::Missile {
+                                em: mod_em_v,
+                                thermal: mod_therm_v,
+                                kinetic: mod_kin_v,
+                                explosive: mod_exp_v,
+                                cycle_time_s,
+                                clip_size: charge_count,
+                                reload_time_s,
+                                velocity_ms: m_vel,
+                                flight_time_s: m_flight_s,
+                                explosion_radius_m: m_exp_rad,
+                                explosion_velocity_ms: m_exp_vel,
+                                drf,
+                            });
+                        }
+                    } else {
+                        let sb_range = optimal_m.max(emp_range);
+                        if sb_range > 0.0 {
+                            max_weapon_range_m = max_weapon_range_m.max(sb_range);
+                            graph_weapons.push(WeaponProfile::Smartbomb {
+                                em: mod_em_v,
+                                thermal: mod_therm_v,
+                                kinetic: mod_kin_v,
+                                explosive: mod_exp_v,
+                                cycle_time_s,
+                                range_m: sb_range,
+                            });
+                        }
+                    }
+                }
+
+                if is_web && speed_factor < -0.5 {
+                    graph_ewar.push(OffensiveEwar::Web {
+                        name: self.sde.type_name(m.type_id),
+                        speed_factor_pct: speed_factor,
+                        optimal_m,
+                        falloff_m,
+                        is_grappler: node.group_id == groups::STASIS_GRAPPLER,
+                    });
+                } else if node.group_id == groups::TARGET_PAINTER {
+                    let sig_bonus = node.attr(&self.sde, attrs::SIGNATURE_RADIUS_BONUS);
+                    if sig_bonus > 0.5 {
+                        graph_ewar.push(OffensiveEwar::TargetPainter {
+                            name: self.sde.type_name(m.type_id),
+                            sig_bonus_pct: sig_bonus,
+                            optimal_m,
+                            falloff_m,
+                        });
+                    }
+                }
+            }
+
             module_stats.push(ModuleComputedStats {
                 module_index: idx,
                 type_id: m.type_id,
@@ -2570,6 +2701,35 @@ impl DogmaEngine {
                 offense.kinetic_dps += ki_v / cycle_s;
                 offense.explosive_dps += ex_v / cycle_s;
 
+                if volley > 0.0 {
+                    let drone_ctrl_m = char_node
+                        .attr(&self.sde, attrs::DRONE_CONTROL_DISTANCE)
+                        .max(20_000.0);
+                    let d_opt = node.attr(&self.sde, attrs::MAX_RANGE).max(1_000.0);
+                    let d_fall = node.attrs.get(&attrs::FALLOFF).copied().unwrap_or(0.0).max(0.0);
+                    let d_track = node.attrs.get(&attrs::TRACKING_SPEED).copied().unwrap_or(0.0);
+                    let d_mwd = node.attr(&self.sde, attrs::MAX_VELOCITY).max(500.0);
+                    let d_orbit_spd = node
+                        .attr(&self.sde, attrs::ENTITY_CRUISE_SPEED)
+                        .max(d_mwd * 0.25);
+                    let d_orbit_rng = (d_opt * 0.75).max(500.0);
+                    max_weapon_range_m = max_weapon_range_m.max(drone_ctrl_m);
+                    graph_weapons.push(WeaponProfile::Drone {
+                        em: em_v,
+                        thermal: th_v,
+                        kinetic: ki_v,
+                        explosive: ex_v,
+                        cycle_time_s: cycle_s,
+                        optimal_m: d_opt,
+                        falloff_m: d_fall,
+                        tracking: d_track,
+                        mwd_speed_ms: d_mwd,
+                        orbit_speed_ms: d_orbit_spd,
+                        orbit_range_m: d_orbit_rng,
+                        control_range_m: drone_ctrl_m,
+                    });
+                }
+
                 let drone_mining_amt = node.attr(&self.sde, attrs::MINING_AMOUNT);
                 if drone_mining_amt > 0.0 {
                     let mining_cycle_s = if duration_ms > 0.0 {
@@ -2774,11 +2934,12 @@ impl DogmaEngine {
             }
         }
 
-        ShipStats {
+        let ship_name = self.sde.type_name(fit.ship_type_id);
+        let stats = ShipStats {
             sde_build: self.sde.build,
             sde_label: self.sde.label.clone(),
             ship_type_id: fit.ship_type_id,
-            ship_name: self.sde.type_name(fit.ship_type_id),
+            ship_name: ship_name.clone(),
             fitting,
             offense,
             mining,
@@ -2789,6 +2950,17 @@ impl DogmaEngine {
             drones: drone_stats,
             module_stats,
             warnings,
-        }
+        };
+        let profile = FitCombatProfile {
+            fit_id: fit.id.clone(),
+            fit_name: fit.name.clone(),
+            ship_name,
+            stats: stats.clone(),
+            weapons: graph_weapons,
+            ewar: graph_ewar,
+            cap_consumers,
+            max_weapon_range_m,
+        };
+        (stats, profile)
     }
 }

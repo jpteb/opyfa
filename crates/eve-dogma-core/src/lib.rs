@@ -7,6 +7,7 @@ pub mod constants;
 pub mod engine;
 pub mod fit;
 pub mod fuzzwork;
+pub mod graph;
 pub mod heat_sim;
 pub mod sde;
 pub mod stats;

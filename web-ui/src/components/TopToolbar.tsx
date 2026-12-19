@@ -8,6 +8,7 @@ interface TopToolbarProps {
   onOpenOlderSde: () => void;
   onOpenImport: () => void;
   onOpenCompareFits: () => void;
+  onOpenGraphs: () => void;
   onOpenLocalEsi: () => void;
   onOpenCloudSync: () => void;
   onExportZip: () => void;
@@ -22,6 +23,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onOpenOlderSde,
   onOpenImport,
   onOpenCompareFits,
+  onOpenGraphs,
   onOpenLocalEsi,
   onOpenCloudSync,
   onExportZip,
@@ -93,6 +95,15 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           title="Compare any two fits (or the same fit across different SDE versions)"
         >
           Compare Fits
+        </button>
+        <button
+          id="btn-fit-graphs"
+          type="button"
+          className="tb-btn"
+          onClick={onOpenGraphs}
+          title="Plot Applied DPS, Application %, Volley, Damage over Time, Time-to-Kill, and Capacitor curves"
+        >
+          Graphs
         </button>
 
         <div className="toolbar-dropdown" ref={libraryMenuRef}>
